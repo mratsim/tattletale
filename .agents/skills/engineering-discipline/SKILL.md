@@ -1,6 +1,9 @@
 ---
 name: engineering-discipline
-description: "MANDATORY READING BEFORE ANY EDIT in this monorepo. Engineering rulings for the Tattletale workspace: golden rules (no speculative code, no overdefensive code, no guard without a failing input, no paraphrase comments, no how-narration, check preexisting primitives first), naming rules (action verbs, the get prefix implies a cheap read-only lookup, a better name deletes a comment) and comment budget (comments scale with need). Use when writing or reviewing code."
+description: "MANDATORY READING BEFORE ANY EDIT in this monorepo.
+  Engineering rulings for the Tattletale workspace: golden rules (no speculative code, no overdefensive code, no guard without a failing input, no paraphrase comments, no how-narration, check preexisting primitives first), naming rules (action verbs, the get prefix implies a cheap read-only lookup, a better name deletes a comment), comment budget (comments scale with need), the output-understanding ladder (STE-flavored prose, then diagram, then HTML page, then video), and the hedge rule (confidence is
+  content).
+  Use when writing or reviewing code, or when reading model output."
 license: MIT
 metadata:
   audience: developers
@@ -9,271 +12,204 @@ metadata:
 
 # Engineering Discipline
 
-Recurring engineering rulings for this repo.
-
-- Reading `.agents/skills/writing-docs/SKILL.md` is mandatory alongside this skill.
-- Reading this skill is mandatory before any edit in any directory.
-
-Golden rules first, then naming and comment budget.
-
 ## Golden rules
 
-- No speculative code. A feature nobody asked for, an option nobody sets,
-  an abstraction with one implementation dies before it enters.
-- No overdefensive code. A covered failure gets no second guard.
+- No speculative code.
+  A feature nobody asked for, an option nobody sets, an abstraction with one implementation dies before it enters.
+  
+- No overdefensive code.
+  A covered failure gets no second guard.
   The Nim typechecker is one such covering layer.
-  An internal authoring mistake is caught by the first compile.
-  The fix is writing the data right.
-- No guard without a failing input. A check names the input that fails it,
-  or it is a deletion candidate. An untestable platform limit is recorded
-  in a comment. The code never asserts against it.
-- Check the preexisting primitives first. The stdlib, the sibling module
-  and the helper one directory over come first.
+  The first compile catches internal authoring mistakes, and the fix is writing the data correctly.
+  
+- No guard without a failing input.
+  A check states the input that fails it, or it is a deletion candidate.
+  Record an untestable platform limit in a comment and never assert against it.
+  
+- Check the preexisting primitives first.
+  The stdlib, the sibling module, and the helper one directory over come first.
   A new dependency or a new name for an existing mechanism needs a reason.
+  
 
-Comment golden rules:
-
-- No paraphrase comments. A comment that translates visible code into English
-  words ("sets the counter to zero" over `ctr = 0`) is deleted, not reworded.
-- No how-narration. A comment that narrates the steps of the code below it
-  ("first we X, then Y, finally Z", "this call does X") dies.
+- No paraphrase comments.
+  A comment that translates visible code into English words is deleted.
+  Rewording does not save it.
+  
+- No how-narration.
+  A comment that narrates the steps of the code below it dies.
   The code is the narration.
-- The mathematics survives. The equation behind the code is content code
-  alone cannot show: a sum identity like `n*(n+1)/2`, a sigmoid derivative
-  `s*(1-s)` in a backward pass.
-  Math the code shows is narration. Math the code hides is content.
-- No subtitle appositions. A comment ends when its clause ends.
-  A trailing relabel like ", the decode-cell fill point" restates the formula
-  before it and dies. A label is content only when the code branches on it (attention splits decode and prefill on q_len).
+  
+- The mathematics survives.
+  Math the code hides is content: sum identity `n*(n+1)/2`, sigmoid derivative `s*(1-s)` in a backward pass.
+  Math the code shows is narration.
+  
+- No subtitle appositions and no X-not-Y relabels.
+  A sentence ends at its clause. A trailing relabel restates the formula before it and dies.
+  A label is content only when the code branches on it: attention splits decode and prefill on `q_len`.
+  Bad: `Core section, not an appendix`.
+  
 
+## Mandatory reading
 
-## Package guidance
+- Read `.agents/skills/writing-docs/SKILL.md` alongside this skill.
+  
+- Read this skill before any edit in any directory.
+  
+- Read the AGENTS.md of the subpackage being edited before writing.
+  Its naming, verification, and refusal rules bind locally.
+  
 
-- Check the AGENTS.md of the subpackage being edited before writing.
-- The package's specific rules live there: naming, verification, refusals.
+## Naming
 
+- Start function names with an action verb.
+  
+- `get` means a cheap read-only lookup: no side effects, no refusal.
+  Never use `get` for transforming, recording, or rewriting.
+  
+- A better name deletes a comment.
+  
+  An identifier that needs a sentence to explain is not named yet: rename it and delete the comment in the same commit.
+  When renaming is impossible, the comment states the contract.
+- Changing an exported identifier needs an operator ruling.
+  Name private and internal identifiers freely in files under change.
+  
 
-## Writing new code
+## Comment budget
 
-Scan before adding: grep the module and its siblings for the concept.
-The primitive usually exists under another name, a near-copy forks the logic.
-Write the smallest complete change: the minimum code that works.
-It reaches every caller, test and fixture the change breaks.
-
-No option, wrapper, config or flexibility nobody asked for.
-Deletion beats addition. The codebase's existing structure survives.
-New non-trivial logic gets one test that fails when it breaks.
-
-
-## Verification
-
-- A test asserts behavior through the public surface or the data delta,
-  never a copy of its own output.
-
-
-## Naming: getters
-
-A function name starts with an action verb.
-Simple getters carry a `get` prefix.
-The prefix implies cheapness: a read-only lookup, no side effects, no refusal.
-
-A proc that transforms, records or rewrites never takes the prefix.
-Its name states the effect instead.
-
-
-## Naming: a better name deletes a comment
-
-A comment that explains what an identifier failed to say is a finding:
-rename the identifier so it states the meaning, then delete the comment.
-
-The bar: a competent reader recovers the meaning from the identifier alone
-after the rename. Precedent: `calleeRefC` became `calleeSymbolC`,
-stating that the callee resolves to a symbol. The comment that explained the old identifier died with the rename.
-
-- Rename domain: private and internal identifiers of the files under change.
-  Exported identifiers stay frozen without an operator ruling.
-- The commit applies the rename and deletes the comment together.
-- When no identifier can state the constraint, the comment survives:
-  an external contract, a backend behavior, a why-not-else.
-  A name that would need a sentence is not a name.
-
-
-## Comment budget scales with need
-
-An internal proc with a self-explanatory name and a short body (1-7 lines)
-gets **no comment**. Name plus body explains everything. A comment there is
-pure noise and will rot.
-
-A comment earns its place by giving exactly one of these four things:
-
-| kind | example |
+| Kind | Content |
 |---|---|
-| usage contract for a public proc | returns, requires, raises |
-| background context | design ruling, external constraint, bug avoided |
-| the mathematics | the equation or identity the code implements, notation conventions |
-| non-trivial control flow | state machines, lifecycles |
+| Usage contract | Returns, requires, raises on public procs |
+| Background | Design rulings, external constraints, bugs avoided |
+| Mathematics | The equation the code hides |
+| Control flow | Lifecycle or dataflow of a non-trivial path |
 
-For the non-trivial control flow kind prefer a lifecycle or dataflow diagram over prose once
-the flow exceeds a handful of states.
+- Simple code with a self-explanatory name receives no comment.
+  
+- Prefer a diagram over prose once flow exceeds a handful of states.
+  
 
 ## No filler
 
-Every clause must delete information if removed.
-Filler restates its own sentence, hedges a rule, or repeats a consequence
-the reader already inferred.
+- Every clause must change reader behaviour or die.
+  A clause that restates its own sentence dies.
+  
+- Dead on sight: "in order to", "note that", "it should be noted that", "simply", "just",
 
-Bad:
-
-```nim
-# A computed bandwidth over the peak prints INVALID, never a number.
-```
-
-"never a number" restates what INVALID means.
-
-Good:
-
-```nim
-# A computed bandwidth over the peak prints INVALID.
-```
-
-The same test kills:
-
-- "in order to" (use "to" instead)
-- "it should be noted that" and "note that" openers
-- "simply", "just", "obviously"
-- the trailing "etc." after a closed enumeration
+  "obviously", and a trailing "etc." after a closed enumeration.
+- Comments that only translate visible code or narrate the next lines die.
+  
+- No X-not-Y rhetorical relabels.
+  
+  State the requirement positively.
+  A negation earns its place only when denying it prevents a real reader error, and then it stands as its own sentence.
+  Bad: `Core section, not an appendix`.
 
 ## No invented actions
 
-Objects do not perform actions the domain does not have:
+- Use the domain's vocabulary.
+  Buffers, values, types, and kernels do not want, remember, survive, serve, or discover.
+  
+- Bindings, slots, and descriptors never read.
+  Only kernels and threads read.
+  "a binding reads X" becomes "`arrayLength` returns 0".
+  
+- State the actor that performs the operation.
+  Write "the kernel loads the buffer".
+  
 
-- "The buffer survives the launch" invents endurance.
-- "The temporary serves a launch" invents service.
-- "A binding reads `arrayLength == 0`" invents perception. A binding never reads.
+## Big comments earn their size
 
-Write in the domain's own vocabulary:
+- Keep derivations, identities, and equations behind the code.
+  
+- Keep lifecycle and dataflow diagrams for complex interactions.
+  
+- Keep spec notes that exist nowhere else.
+  
+- Keep worked examples on the public API as contract.
+  
 
-- the kernel loads the buffer
-- the buffer is released
-- the temporary is readable after the launch
-- `arrayLength` returns 0
+## Audience
 
-A verb is correct when the action exists in the domain.
-The test is existence, not vividness.
+- Write for a reader fluent in the language, data structures, and algorithms.
+  A CS undergraduate is the comprehension floor.
+  
+- State a concept in full at first use in the file.
+  Comments stand alone without 200 lines of context.
+  
+- Direct subjects, active verbs, mechanisms over labels.
+  No marketing speech, no lawyer speech.
+  
+- Never omit a `that`, `which`, or `who` the syntax requires.
+  
 
-## Big comments that earn their size
+## Understanding model output
 
-Density scales with complexity in BOTH directions: a deslop or review must
-not flatten a big comment that earns its size.
-The keep-classes:
+The ladder, cheapest tier first, escalate when a tier fails:
 
-- **The mathematics**: derivations, identities and the equations behind the code. Never traded for a one-liner.
-- **Lifecycle and dataflow diagrams** for complex interactions: multi-pass algorithms,
-  producer/consumer chains across passes, state machines.
-  A diagram is the correct form and it is allowed to be big.
-- **Spec notes documented nowhere else**: ABI contracts, hardware behavior, protocol excerpts.
-- **Usage examples on public API**: a worked example in a public proc's
-  doc block is contract, not decoration. The example shows the call shape,
-  the argument order and the do-form alternates in a way no signature can.
-  Kept verbatim, never traded for prose.
+| Tier | Use |
+|---|---|
+| 1. STE-flavored prose | Definitions and contracts |
+| 2. Diagram | Structure, lifecycle, dataflow, anything multidimensional, mandatory once the flow exceeds a handful of states |
+| 3. HTML page | The reader varies parameters, steps through a pipeline, or inspects a layout: one self-contained file, no build step, no dependencies |
+| 4. Narrated video | Long-form walkthrough where motion is the explanation |
 
-A deslop's job is to kill paraphrase and narration, not to shrink the file.
-Flattening an essential diagram or derivation to hit a line count is a regression, not a cleanup.
+- Ask for the format explicitly.
+  Dense prose that fails once fails always: request the next tier.
+  
+- Request the explain-a-topic prompt, quoted in `writing-docs/REFERENCE.md`, when an explanation is hard to parse.
+  
+- Level 3 and 4 artifacts are disposable: `.scratchspace` only, no doc comment, no test, no maintenance.
+  
 
-Explaining the how of ordinary code is banned.
-Narration, temporal prose and artifact references are banned.
-The writing-docs linter checks part of the blocklist. Read the banned-vocabulary
-table in EXAMPLES.md for the rest.
+## Hedges are content
 
-Litmus test: delete the comment. If code plus name still tells the whole
-story to a competent reader, the comment stays deleted.
+- A hedge states how far the evidence reaches.
+  Confidence is part of what a sentence asserts.
+  
+- Tightening never upgrades a hedge into a certainty.
+  Rewrite "the kernel is believed to be correct" as "the kernel matches the reference on the recorded fixtures" or delete the claim.
+  
+- Label every claim: verified, assumed, estimated, or recommended.
+  
+- Never supply a cause, a frequency, or a mechanism the source did not state.
+  
 
+- The `No filler` rule deletes padding.
+  It never promotes a hedge into a claim.
+  
 
-## Audience: CS undergraduate, no hidden context
+## Verification
 
-Every comment addresses a reader fluent in the language, data structures and algorithms.
-
-The reader knows nothing about this codebase beyond what the same file says:
-
-- no knowledge of internal jargon or team shorthand
-- no knowledge of the history behind the code
-- no memory of the conversation that produced the change
-
-Two rules follow:
-
-- A concept named but never stated, like "per the callee's param kind",
-  hides context the reader cannot recover.
-- State the concept in full where the file first uses it.
-- A comment that only makes sense after reading the surrounding 200 lines
-  hides context the reader cannot recover. Rewrite it until it stands alone.
-
-### Coursebook sentences
-
-Write like a coursebook, not like a spec lawyer or a press release.
-The style exemplars are Physically-Based Rendering, Crafting Interpreters,
-The Art of Multiprocessor Programming, and Programming Massively Parallel
-Processors (PMPP): direct subjects, active verbs, mechanisms over labels.
-
-- Every prose sentence needs a subject and a verb. A noun pile that only names
-  ("one global ordinal across all resources in declaration order") is not a sentence.
-  Titles, headers, and label bullets are exempt: a noun phrase is the correct
-  form for a name (module headers open on one).
-- Code and data never act. "The resource identity flows from the call site" is banned.
-  Name the actor: "each call passes the caller's buffer as the argument".
-- No marketing speech ("seamlessly", "elegant", "powerful"), no lawyer
-  speech ("it shall be noted", "as per"). Prefer a mechanism sentence
-  over a category label: say what happens, not what kind of thing it is.
-- No reduced relative clauses: the connective `that`/`which`/`who` is never omitted.
-  Broken: "the register slots its thread coordinates own" is a telegraphic noun pile.
-  Fix: restore the connective ("the register slots that the thread coordinates own") or split into subject-verb-object sentences.
-
+- Reproduce the bug failing before the fix and passing after it.
+  State the test and the machine where it fails.
+  
+- A check is falsifiable or it is code smell: state the environment where it can fail.
+  
 
 ## No drive-by comment edits
 
-Do not touch comments in code the change does not otherwise modify.
-Rewording that swaps a concrete example for vague prose is a regression, so revert it.
-Comment shape rules never justify deleting information.
+- A change touches the comments of the code it edits.
+  It does not reword unrelated comments in passing, and it does not delete them for convenience.
+  
 
+## Provenance
 
-## One statement per line
+A skill states its rules directly.
 
-One statement per line. The exception is case, if, else and when used as
-expressions (a value is produced). A statement form that introduces a block
-(loop, block, a statement-position if or case) never shares its line with its inner statements:
+Skills, docs, and comments never recount provenance.
+They never mention upstream projects, licenses, or the story of how the material was obtained.
 
-```nim
-# wrong
-for i in 0 ..< n: total += weights[i]
-if done: return
+Fixed legal banner text is the single exemption.
 
-# right
-for i in 0 ..< n:
-  total += weights[i]
-if done:
-  return
+Documentation states the present system.
+Change-of-state verbs `stays`, `remains`, `unchanged`, `became`, `no longer` are banned.
+They reference a history the reader does not have.
 
-# allowed: value-producing expressions
-let sign = if x < 0: -1 else: 1
-let label = case k
-  of ka: "a"
-  else: "?"
-```
+Bad: `The upstream project danyuchn/asd-ste100-skill (MIT) encodes the same categories and ships the linter below`.
+`The pre-commit hook stays unchanged`.
 
+## Linting
 
-## Branch comments indent under the branch
+`tools/lint_md_nim_py.py` (writing-docs) is the blocking pre-commit check.
 
-A comment on a branch of a statement-position if, case, when or except goes
-indented inside the branch body, never above the branch keyword:
-
-```nim
-# wrong
-# scratch pad only
-if local:
-  emit scratch
-
-# right
-if local:
-  # scratch pad only
-  emit scratch
-```
-
+Read its banned-vocabulary table and examples in `writing-docs/REFERENCE.md` and `writing-docs/EXAMPLES.md` before composing prose.
