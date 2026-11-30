@@ -30,9 +30,24 @@ import workspace/data_structures/wavl_trees # WAVL tree with longest prefix matc
 import workspace/positron       # inference primitives and CUDA kernels
 ```
 
-The entry src/<name>/<name>.nim is the project's public API.
-The workspace shim re-exports it verbatim.
+The workspace shim at workspace/<name>/<name>.nim re-exports the package's public API. The public entry module varies per package.
 See ARCHITECTURE.md for how the projects connect.
+
+## Quick start
+
+Save the snippet as a file and compile it.
+
+```nim
+echo true
+```
+
+Compile and run from repository root
+
+```
+nim c -r --hints:off --warnings:off --outdir:build/wip --nimcache:nimcache/wip <file>
+```
+
+The program prints true.
 
 ## Showcase
 

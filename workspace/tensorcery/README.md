@@ -31,6 +31,7 @@ let expected = [19.0f32, 22.0, 43.0, 50.0].toTensor([2, 2], runMetal)
 echo c.allClose(expected)
 ```
 
+
 Compile and run from repository root
 
 ```
@@ -45,7 +46,8 @@ Tensorcery executes the GPU work on read.
 
 * `toTensor` uploads host data and returns a tensor
 * Ops and views record intent. They launch no work
-* `item`, `allClose`, and `eval` run the recorded work and return host values
+* `item` and `allClose` run the recorded work and return host values
+* `eval` runs the recorded work
 
 The public API uses NumPy naming.
 
@@ -69,7 +71,7 @@ The public API uses NumPy naming.
 | dtype | returns the dtype of the tensor |
 | size | returns the total element count |
 | item | downloads a scalar value and evaluates the graph |
-| eval | evaluates tensors and replaces roots with leaves |
+| eval | runs the recorded work |
 | + | elementwise addition |
 | gemm | general matrix multiply with alpha beta |
 | matmul | matrix multiply |
@@ -138,15 +140,14 @@ The public API uses NumPy naming.
 ## Batching
 
 A batch records kernel launches.
-`finalize` compiles them and loads the result into the engine.
-`replay` reruns a recorded batch without recompilation.
+Submit compiles them and launches the batch.
+Replay reruns a recorded batch without recompilation.
 
 | Proc | Contract |
 |---|---|
 | recordBatch | start a batch on an engine |
 | enqueue | add a kernel launch to the batch |
-| finalize | compile the recorded kernels and load them into the engine |
-| submit | finalize, then launch the batch |
+| submit | compile the recorded kernels and launch the batch |
 | replay | launch a recorded batch again without recompilation |
 
 ## Tests
@@ -158,7 +159,7 @@ Tests live in `workspace/tensorcery/tests`. Each class has a suite:
 | ops_0i1o | construction ops |
 | ops_2i1o | elementwise ops |
 | ops_blas | matrix multiply |
-| ops_neuralnets | rmsnorm, linear, ffn |
+| ops_neuralnets | rmsnorm, linear |
 | ops_metadata | view ops |
 | ops_reductions | allClose |
 | graph | eval semantics |

@@ -31,7 +31,7 @@ flowchart LR
         G --> H["PREFILL"]
         H --> I["sample"]
         I --> J{"decode loop"}
-        J --> K["Orchestrator.decodeStep"]
+        J --> K["Orchestrator.appendToken"]
         K --> L["forward single token"]
         L --> I
         J --> N["BPETokenizer.decodeToString"]
@@ -102,8 +102,8 @@ workspace/transformers/
    Prompt forwards through the layer stack to `LMHead` and `kv_position` updates after prefill.
 
 3. Decode loop.
-   `decodeStep` advances KV offset, runs single-token forward, and `sample` picks a token.
-   `kv_position` advances after forward to keep the write offset prior.
+   `appendToken` updates the tracking sequence. `model.forward` runs single-token forward.
+   `setKvPosition` advances the cache write offset. `sample` picks a token.
    The loop ends on EOS or on `maxTokens`/`maxCtx`.
 
 4. Decode.
@@ -119,7 +119,7 @@ Key properties:
 * No global heap eviction. Eviction uses statistics after page grafting.
 * WAVL tree is an LPM index. Comparator returns signed mismatch position.
 
-The Lean 4 formalization spans `src/stateful/kvcache.lean`, `formalities/kvcache.lean` and `formalities/wavl_tree.lean`.
+The Lean 4 formalization spans `src/stateful/kvcache.lean`, `../../formalities/kvcache.lean` and `../../formalities/wavl_trees.lean`.
 It partially verifies the design.
 
 Attention copies page KV into contiguous views via `copyFrom` in `src/layers/attn_ssm/grouped_query_attention.nim`.
