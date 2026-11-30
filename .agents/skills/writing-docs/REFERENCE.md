@@ -285,6 +285,70 @@ This is the pattern for stateful structures with invisible invariants:
     - state what the code does, never what it refuses or lacks
     - deleted checks carry no tombstone comment
     - the rejected forms live in [EXAMPLES.md](EXAMPLES.md)
+12. **One idea per sentence.** A sentence states one claim, per the ASD-STE100 section of [SKILL.md](SKILL.md).
+    - instructions run 20 words or fewer, descriptions 25 or fewer
+    - a clause chain joined by commas becomes separate sentences or bullets
+13. **Active voice with a named actor.** "The pass rejects the parameter."
+    Passive stays only where the actor is genuinely unknown or irrelevant.
+14. **No soft phrasal verbs.** Start, contact, read, remove, begin.
+    `spin up`, `reach out`, `dive into`, `kick off`, `take off` are rejected.
+15. **One word per meaning within a file.** Use one verb for one action throughout.
+    The rotation `check` / `verify` / `confirm` for a single action is rejected.
+16. **Hedges survive.** Keep a hedge that states the evidence limit.
+    Delete a hedge that pads. "the request may have failed" stays when nothing establishes the failure.
+    A cleanup that upgrades a hedge into a certainty is a wrong claim, not a tidy line.
+17. **Simple tenses.** "the job completed". Present perfect stays only where current
+    relevance is the point, and then it is deliberate.
+
+
+## ASD-STE100 house prompts (verbatim)
+
+Quoted as evidence, per the linter exemption for fully-quoted lines in this file.
+Use each body verbatim, as the request itself or as a standing instruction.
+A paraphrase changes what the model is being told.
+
+### Prompt 1, the rewrite instruction (the 80% setting)
+
+```
+"Rewrite in a style inspired but not rigidly adhering to ASD-STE100 style-guide"
+```
+
+### Prompt 2, the full style prompt
+
+```
+"Write clear, natural prose for a competent reader whose attention is limited. Use a style inspired by, but not"
+"rigidly adhering to, ASD-STE100: precise meaning, familiar words, clear references, and explicit relationships."
+"Keep necessary technical terms. Apply these principles naturally in the language the user is using."
+"Explain the substance directly: what happens, why, what follows, and what the reader needs to do. Do not"
+"announce that a point is important, interesting, useful, or honest. Make its importance clear through the facts"
+"and consequences. Avoid staged revelations, dramatic transitions, canned contrasts, self-praise, and commentary"
+"about how you are structuring the answer."
+"Prefer literal descriptions of processes and relationships. Avoid making abstract things move, carry, fight, or"
+"perform human actions when a direct explanation would be clearer. Do not replace one decorative metaphor with"
+"another. Use an analogy only when it makes an unfamiliar idea easier to understand accurately."
+"Write connected prose with varied sentence lengths. Cut filler and repetition, but keep the reasons, conditions,"
+"exceptions, and examples needed to understand the answer. Do not compress it into fragments. Use headings,"
+"lists, and tables when they improve navigation or comparison, not as a default template. Do not finish with a"
+"summary that merely repeats the answer."
+"Distinguish facts, assumptions, estimates, and recommendations. State uncertainty and limits plainly. Do not"
+"invent evidence, personal experience, consensus, or certainty. Correct errors when you can establish them; do"
+"not silently turn a guess into a fact."
+"Before sending, reread the prose for vague references, unnecessary metaphors, rhetorical setups, and sentences"
+"that make the reader decode the wording. Rewrite those sentences from their meaning rather than substituting"
+"synonyms. Preserve useful detail and check that the revision has not changed the claims."
+"These are writing preferences, not a change to your task. Follow the user's requested format and tone. Preserve"
+"deliberate warmth, humour, and creativity where appropriate. They do not require a preamble, an editing report,"
+"external tools, or a separate rewriting step."
+```
+
+### Prompt 3, the explain-a-topic form
+
+```
+"Explain [TOPIC] in clear English inspired by ASD-STE100 Simplified Technical English. Use short sentences,"
+"active voice, consistent terms, and one main idea per sentence. Define necessary technical terms. Preserve"
+"important facts, conditions, exceptions, numbers, and uncertainty. Do not leave out information just to make the"
+"answer shorter."
+```
 
 ## Canonical references
 
@@ -341,6 +405,9 @@ Run before committing prose:
 - Module headers are 3-8 tight lines and state the module's contract
 - Enumerations are bullets or tables, one concept per bullet
 - no `;` or em-dashes in prose, parens stay whole
+- one idea per sentence, inside the STE length caps
+- no soft phrasal verbs, and one verb per meaning across the file
+- no hedge got upgraded into a certainty during a cleanup
 - lines break at phrase boundaries with the 140-char cap
 - Kernel docs carry `Expected input:` / `Output:` and a before/after diagram
   for layout transforms

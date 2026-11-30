@@ -2,75 +2,81 @@
 
 ## Running tests
 
-Ceramic tests are run through `tattletale/config.nims` tasks — from the
-`tattletale/` dir (NOT this dir):
+Ceramic tests run through `tattletale/config.nims` tasks from the `tattletale/` directory.
 
 ```bash
 nim test_ceramic          # all tests in workspace/ceramic/tests
 ```
 
-Mechanics (see `config.nims`):
-- The task scans `tests/` for files named `test_*` or `t_*` and compiles
-  each with `nim c` (C backend) via `testerCmd` into
-  `build/tests/<file>` — a new `test_*.nim` in `tests/` is picked up
-  automatically, no registration needed.
-- **Non-recursive**: `tests/gpu/` is NOT included (run those directly,
-  e.g. `nim cpp -r tests/gpu/test_*.nim`).
-- The task aborts at the first failure.
+Mechanics:
+- Task scans int_tuples, kernels/copy_fill, layout, layout_algebra, tensor for test_* or t_* files and compiles with nim c via testerCmd.
+- A new `test_*.nim` is picked up automatically. No registration is needed.
+- `tests/gpu/` is not included. Run those directly with `nim cpp -r workspace/ceramic/tests/gpu/t_*.nim`.
+- Task aborts at the first failure.
 
-## Test structure: run sections inside procs
+## Test structure
 
-- Wrap each test section in a `proc` (e.g. `proc sec1() = ...`) and call it at
-  module scope — never run test logic at module scope directly. Blocks may
-  separate sections *inside* a proc, but a test made of only module-level
-  `block`s (no proc) is a no-go: a proc is what scopes locals (and frees
-  resources) when it returns.
-- Module-scope `var`/objects live until **program exit** (Nim templates do NOT
-  scope `var` either). For CPU-only tests this is mostly harmless, but any
-  object holding a backend resource (CUDA context, NVRTC program, OpenCL/Vulkan
-  handles, GPU buffers) must be function-local — contexts hold a large
-  device-memory reservation that is only returned on destruction, so N
-  module-scope contexts can exhaust the GPU (`CUDA_ERROR_OUT_OF_MEMORY` on
-  tiny allocs).
-- `const` fixtures and `const` kernel sources at module scope are fine — only
-  runtime resource-holding objects need the proc scope.
+Run sections inside procs:
+- Wrap each test section in a `proc` for example `proc sec1() = ...` and call it at module scope.
+- Do not run test logic at module scope directly.
+- Blocks may separate sections inside a proc.
+- A test with only module-level blocks and no proc is invalid.
 
-Single file (C backend, mirrors `testerCmd`):
+Scope and lifetime:
+- A proc scopes locals and frees resources on return.
+- Module-scope `var`/objects persist for the program lifetime.
+- Nim templates do not scope `var` either.
+- For CPU-only tests this is mostly harmless.
+
+Backend resources:
+- Any object holding a backend resource (CUDA context, NVRTC program, OpenCL/Vulkan handles, GPU buffers) must be function-local.
+- Contexts hold a large device-memory reservation that is only returned on destruction.
+- N module-scope contexts can exhaust the GPU.
+- `CUDA_ERROR_OUT_OF_MEMORY` can appear on tiny allocs.
+
+Const fixtures:
+- `const` fixtures and `const` kernel sources at module scope are fine.
+- Only runtime resource-holding objects need proc scope.
+
+Single file, C backend:
 ```bash
 nim c -r --hints:off --warnings:off \
   --outdir:build/tests/t_name --nimcache:nimcache/tests/t_name \
   workspace/ceramic/tests/<subdir>/t_file.nim
 ```
 
-## Tensor access: `[]` vs `()`
+## Tensor access
 
-- `<tensor>(<args>)` — dual dispatch:
-  - If any arg is `_` (underscore/joker): returns a **sub-view** (TensorView). This is the primary use of `()`.
-  - No `_`: returns a **scalar element**. Assignment via `()` is discouraged (`{.warning.}` emitted). Use `[]` / `[]=` instead.
-- `<tensor>[<args>]` / `<tensor>[<args>] = val` — **preferred for scalar access**. Use this whenever there's no `_` in the args.
+`[]` vs `()`:
+- `<tensor>(<args>)` dual dispatch:
+  - If any arg is `_` (underscore/joker): returns a sub-view (TensorView). This is the primary use of `()`.
+  - No `_`: returns a scalar element. Assignment via `()` is discouraged (`{.warning.}` emitted). Use `[]` / `[]=` instead.
+- `<tensor>[<args>]` / `<tensor>[<args>] = val` is preferred for scalar access. Use this whenever there is no `_` in the args.
 
-**Rule:** No `_` joker → prefer `[]=` for writes and `[]` for reads. Only use `()` when creating sub-views with `_`.
+Rule: No `_` joker → prefer `[]=` for writes and `[]` for reads. Use `()` only when creating sub-views with `_`.
 
 ## Parameter ordering convention
 
-Output/mutable parameters come first, except where the function name itself encodes the order:
+Output/mutable parameters come first, except where the function name encodes the order:
 
 | Operation | Ceramic | CuTe | Note |
 |-----------|---------|------|------|
 | copy | `copyFrom(dst, src)` | `copy(src, dst)` | output first |
 | gemm | `gemm(C, A, B)` | `gemm(A, B, C)` | output first |
-| epilogue | `apply(op, D, AB)` | (fused; no CuTe twin) | output first |
+| epilogue | `apply(op, D, AB)` | (fused, no CuTe twin) | output first |
 
 ## Benchmarks
 
-- Score of record: arithmetic flops actually done divided by end-to-end wall-clock, all loads, stores and copies paid in the denominator.
-- An mma-only rate is never an achievement metric, no percent-of-peak claims, no parity claims.
-- Optimizing a kernel is mostly optimizing data movement, keeping the cores busy is the goal, not a given.
-- Roofline terms (bytes moved, achieved bandwidth, compute ceiling) are diagnostics that attribute time, never scores.
+- Score of record: arithmetic flops done divided by end-to-end wall-clock. All loads, stores and copies are paid in the denominator.
+- An mma-only rate is never an achievement metric. No percent-of-peak claims. No parity claims.
+- Optimizing a kernel is mostly optimizing data movement. Keeping the cores busy is the goal.
+- Roofline terms (bytes moved, achieved bandwidth, compute ceiling) are diagnostics that attribute time. They are never scores.
 
 ## Kernel file structure
 
-GPU-suitable kernels use flat-index iteration (`for i: tv(i) = ...`), acceptable on GPU (divmod hidden by parallelism). CPU kernels may use contiguity-fused paths.
+GPU-suitable kernels use flat-index iteration (`for i: tv(i) = ...`).
+This is acceptable on GPU. Divmod is hidden by parallelism.
+CPU kernels may use contiguity-fused paths.
 
 | Category | File |
 |----------|------|

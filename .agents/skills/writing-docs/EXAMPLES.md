@@ -94,6 +94,62 @@ declares, a row lists.
 | "a scalar row states any subset of the cells" | "a scalar row lists any subset of the cells" |
 | "a whole-vector coordinate read meets the printer's refusal, the flat thread index takes its canonical token, a name passes through" | the noun-soup poster child: every clause makes a value the actor of a human verb (meets, takes, passes) — rewrite in the arm's own terms ("whole-vector coordinate reads refuse; the thread index returns its token; other names return unchanged") or delete when the branches and refusal messages already say it |
 
+## Controlled-language rewrites
+
+From the ASD-STE100 section of [SKILL.md](SKILL.md). Each table gives the rejected form and the house form.
+
+### Soft phrasal verbs
+
+| Banned | House style |
+|---|---|
+| "spin up the job" | "start the job" |
+| "reach out to the maintainer" | "contact the maintainer" |
+| "dive into the trace" | "read the trace" |
+| "kick off the pass" | "begin the pass" |
+| "take off the guard" | "remove the guard" |
+| "carry out a validation run" | "validate" |
+
+### One word per meaning
+
+The same action keeps one name across a file. Rotation makes the reader recount.
+
+| Rotated | House style |
+|---|---|
+| "check the header, verify the footer, confirm the trailer" | "check the header, check the footer, check the trailer" |
+| "emit, then output, then print the token" | one verb for one action, throughout the file |
+| "utilize the arena, employ the pool" | "use the arena, use the pool" |
+
+### Nominalization
+
+| Banned | House style |
+|---|---|
+| "perform an analysis of the log" | "analyze the log" |
+| "provide assistance to the caller" | "help the caller" |
+| "make a comparison of the two layouts" | "compare the two layouts" |
+
+### Hedges are content
+
+Padding dies. A hedge that states the evidence limit survives, and upgrading it is a
+reporting error, not a cleanup.
+
+| Input | Wrong cleanup | House style |
+|---|---|---|
+| "the request may have failed" (no evidence of the failure) | "the request failed" | "the request may have failed" |
+| "it is important to note that this may potentially help to improve throughput" | (kept, padded) | "this may improve throughput" |
+| "the kernel is believed to be correct" | "the kernel is correct" | "the kernel matches the reference on the recorded fixtures" |
+| "this should generally avoid reallocation" | "this avoids reallocation" | "this avoids reallocation on the prefill path, per the allocation counter" |
+
+A claim gets its status label: verified, assumed, estimated, or recommended.
+Never supply a cause, a frequency, or a mechanism the source did not state.
+
+### Marketing adjectives
+
+| Banned | House style |
+|---|---|
+| "seamless" | delete, or name the mechanism that removes the seam boundary |
+| "robust" | name the cases it actually covers |
+| "powerful", "cutting-edge", "effortless", "blazing-fast" | delete, or give the measurement |
+
 ## Before → after
 
 From actual slop seen in this repo:
