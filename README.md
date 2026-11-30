@@ -5,34 +5,32 @@
 
 See motivation and MVP goals at https://github.com/mratsim/tattletale/issues/1
 
-See also a presentation made to the Compute! Paris 2026: [Presentations/2026-11-06 - Compute Paris 2026.pdf](<./Presentations/2026-11-06 - Compute Paris 2026.pdf>)
+See also a presentation made to Compute! Paris 2026:
+[Presentations/2026-11-06 - Compute Paris 2026.pdf](<./Presentations/2026-11-06 - Compute Paris 2026.pdf>)
 
-Tattletale currently provides composable primitives build on top of each other:
-- A **tile programming model** (Ceramic) to write fast and complex GPU kernels in a small amount of code. **Just 70 LOC of tile algebra reaches the same perf as 700 LOC of MLX on Apple hardware.**
-- An ergonomic **cross-backend implementation of CuTe/Cutlass Layout Algebra** (Ceramic), when a model doesn't fit the tile paradigm
-- The ability to **codegen GPU kernel, at compile-time or runtime from the same Nim language** (Crucible):
-  - C (mapped to a [highly-tuned](workspace/threadpool_compute/DESIGN.md) threadpool for CPU execution)
-  - Cuda
-  - GLSL and direct SPIR-V (for Vulkan)
-  - HLSL (for DirectX 12)
-  - Metal
-  - OpenCL
-  - WebGPU for in-browser kernels
-- A tensor library built on top of tiles and layout algebra (Tensorcery)
-- A "zero-alloc in hot path" tokenizer that is 3~4x faster than HF transformers and tiktoken (toktoktok)
-- An "almost zero-alloc in hot path" chat template processor (chattyninja)
+Tattletale provides composable primitives built on top of each other:
 
-TL;DR of goals (README-driven development):
-- High-performance LLM inference:
-  - concurrent queries, 1M+ context per queries, low latency
-- Embeddable: Single-binary, callable from C, C++, Rust, Python, ...
-  - Minimal friction, deployable without 6+ hours of compilation + taming Python dependencies
-- Maintainable and easy to extend
-- Multi-hardware, multi-OS
-- Formal verification
-- Multi-modality: Audio and Image input
-- Diffusion models support
-- First class support of EXL3 quantization, the SOTA quantization in 2026 with random Welsh-Hadamard transforms, trellis and lattice codebooks.
+| Primitive | Description |
+|---|---|
+| Ceramic tile programming model | Write fast complex GPU kernels in small code. 70 LOC of tile algebra reaches the same perf as 700 LOC of MLX on Apple hardware |
+| Ceramic cross-backend CuTe/Cutlass Layout Algebra | Ergonomic implementation for models that do not fit the tile paradigm |
+| Crucible codegen | GPU kernel codegen at compile-time or runtime from Nim. Backends: C with tuned threadpool, Cuda, GLSL and SPIR-V for Vulkan, HLSL for DirectX 12, Metal, OpenCL, WebGPU for in-browser kernels |
+| Tensorcery | Tensor library built on tiles and layout algebra |
+| toktoktok | Zero-alloc in hot path tokenizer 3~4x faster than HF transformers and tiktoken |
+| chattyninja | Almost zero-alloc in hot path chat template processor |
+
+TL DR of goals (README-driven development):
+
+| Goal | Description |
+|---|---|
+| High-performance LLM inference | Concurrent queries, 1M+ context per query, low latency |
+| Embeddable | Single-binary, callable from C, C++, Rust, Python. Minimal friction, deployable without 6+ hours compilation and taming Python dependencies |
+| Maintainable and easy to extend | |
+| Multi-hardware multi-OS | |
+| Formal verification | |
+| Multi-modality | Audio and Image input |
+| Diffusion models support | |
+| First class EXL3 quantization | SOTA quantization in 2026 with random Welsh-Hadamard transforms, trellis and LatticeCodebooks |
 
 Coming soon:
   - GPU kernel -> Lean 4 codegen for formal verification.
@@ -44,9 +42,30 @@ Killer apps:
 
 Stretch goal because it's fun: compiling Nvidia TileIR on any backend, i.e. make the Crucible have 2 frontend, Nim and Nvidia TileIR
 
-## Highlights
+## Quick start
 
-_At the moment the project is still in its infancy, we present key differentiators that will hopefully snowball into an unique product in the landscape._
+Save the file as `example.nim` and compile from the repository root.
+
+```nim
+{.experimental: "views".}
+import workspace/crucible
+import workspace/ceramic
+import workspace/tensorcery
+
+let a = [1.0f32, 2.0, 3.0, 4.0].toTensor([2, 2], runMetal)
+let b = [5.0f32, 6.0, 7.0, 8.0].toTensor([2, 2], runMetal)
+let c = a.matmul(b)
+let expected = [19.0f32, 22.0, 43.0, 50.0].toTensor([2, 2], runMetal)
+echo c.allClose(expected)
+```
+
+Compile and run:
+
+```
+nim c -d:release --path:. -r example.nim
+```
+
+## Highlights
 
 - Promising performance with very high-level approach (50LOC for matmul) based on tile algebra implemented on top of CuTe Layout Algebra:
 
@@ -62,11 +81,8 @@ _At the moment the project is still in its infancy, we present key differentiato
 
   [[Crucible/Ceramic] Fix lowering of struct containing pointers - Fix GEMM bench: 99% 🔥 vs Apple MLX and Apple Neural Accelerator (NAX) - #140](https://github.com/mratsim/tattletale/pull/140)
 
-- Multi-platform port of CuTe Layout Algebra and tile-based programming model.
-  A "jagged" attention kernel with support for vllm-like pages + sliding-window attention
-  can reach MLX performance in just 7x less code
-  <details>
-  <summary>Jagged attention</ssummary>
+- CuTe Layout Algebra port and tile model. Jagged attention with vllm-like pages and sliding-window attention matches MLX with 7x less code
+  <details><summary>Jagged attention</summary>
 
   ```nim
   proc jagged_attn_fwd*(
@@ -221,26 +237,24 @@ _At the moment the project is still in its infancy, we present key differentiato
 
   </details>
 
-- Embeddable, single dependency on drivers.
+- Embeddable, dependencies on drivers and LibTorch.
   There is a LibTorch C++ dependency being phased out and beign replaced by a written from scratch Tensor library
 
 - Bidirectional Python, C, C++ integration:
   - Nim can call Python and Python can call Nim\
     https://github.com/mratsim/tattletale/blob/9975f37/workspace/libtorch/tests/python_integration/test_tensor_bridge.nim#L25-L85
-  - Nim can call C/C++ and C/C++ can call Nim (by virtue of compiling to C/C++ as an intermediate language.
+  - Nim can call C/C++ and C/C++ can call Nim (by virtue of compiling to C/C++ as an intermediate language).
 
 - Nim -> C (with high-performance threadpool), Cuda, OpenCL, Metal, Vulkan, WebGPU compiler implemented in Nim macros.
 
-- IntrusiveAttention, a PagedRadixTrie implemented on top of intrusive WAVL-tree for guaranteed worst-case latency.\
-  No rebuilding, rehashing or tombstones like with hashmaps\
-  ~50ns+O(memory bandwidth) for prefix matching whatever the fan-out or the depth\
-  allowing handling 100K+ cached requests with a single machine (for example for a router)\
-  Partial formal verification in Lean4.\
+- IntrusiveAttention uses a PagedRadixTrie on intrusive WAVL-tree for guaranteed worst-case latency. No rebuilding, rehashing or tombstones
+  ~50ns+O(memory bandwidth) for prefix matching at any fan-out or depth
+  Handles 100K+ cached requests on one machine
+  Partial formal verification in Lean4
   - https://github.com/mratsim/tattletale/blob/dbb44dd/workspace/transformers/src/stateful/kvcache.nim
   - https://github.com/mratsim/tattletale/blob/dbb44dd/workspace/transformers/src/stateful/kvcache.lean
 
-- EXL3 quant support, currently the highest quality quantization scheme
-  using random Hadamard rotations, trellis and lattice codebooks.
+- EXL3 quant support, highest quality quantization scheme using random Hadamard rotations, trellis and LatticeCodebooks.
 
 ## Future highlights
 
@@ -251,5 +265,5 @@ _At the moment the project is still in its infancy, we present key differentiato
 
 ## Documentation
 
-- [`ARCHITECTURE.md`](ARCHITECTURE.md) — layer stack, data flow, repo layout, extension points.
-- [`workspace/README.md`](workspace/README.md) — per-project catalog of the sub-projects.
+- [`ARCHITECTURE.md`](ARCHITECTURE.md): layer stack, data flow, repo layout, extension points.
+- [`workspace/README.md`](workspace/README.md): per-project catalog of the sub-projects.
