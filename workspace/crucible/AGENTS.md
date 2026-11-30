@@ -48,17 +48,17 @@ nim ceramic_cgs runner=cgs_layout_compose dump=true
 
 A compiler change answers four checks:
 
-- emitted output behaves the same, kernels launch and read back the expected results
-- compile time stays close to the master measurements from the Benchmarks section
-- runtime performance is unchanged
-- maintenance line count goes down
+- emitted output behaves the same, kernels launch and return the expected results
+- compile time matches the master measurements from the Benchmarks section
+- runtime performance matches master measurements
+- maintenance line count reduces
 
 Byte identity is a banned check.
 
 An inspected emitted-source diff shows three properties:
 
 - valid under the target's consumer: xcrun metal, dxc, glslang, naga
-- every delta names the mechanism that produced it
+- every delta states the mechanism that produced it
 - no md5 locking, no byte-diff proof tables, no byte-identical claims
 
 ## Passes layer publicity
@@ -87,20 +87,31 @@ MSL address-space map touched means the Metal kernel test compiles.
 
 ## Modifying Crucible
 
-**Always check what exists before adding a new helper.**
-The codebase carries a large vocabulary of type constructors, resolvers, and IR utilities.
+**Always check what exists before adding a helper.**
+The codebase contains a large vocabulary of type constructors, resolvers, and IR utilities.
 Search `src/codegen/frontend/`, `src/codegen/ir/`, and `src/codegen/passes/` for an existing
-helper before writing a new one.
+helper before writing one.
 
 **Nanopass architecture.**
 
-- The frontend (`src/codegen/frontend/`) and the printers (`src/codegen/backends/`) stay
+- The frontend (`src/codegen/frontend/`) and the printers (`src/codegen/backends/`) keep
   as simple as possible, ideally 1:1 with the source and the target.
 - All smartness and complexity is pushed into a pass under `src/codegen/passes/`.
 - A pass is independently testable: build the input IR, run the pass, diff the IR
   against the expected output (`tests/ir/`).
 - A transform placed in the frontend or a printer defeats that: nothing can observe
   the delta it produces.
+
+```mermaid
+flowchart LR
+    Frontend[Frontend parses DSL] --> IR[IR module]
+    IR --> PassRegistry[Pass registry]
+    PassRegistry --> Pass1[Pass 1]
+    Pass1 --> Pass2[Pass 2]
+    Pass2 --> PassN[Pass N]
+    PassN --> Printer[Backend printer]
+    Printer --> Shader[Shader source]
+```
 
 ## No overdefensive code
 
@@ -112,7 +123,7 @@ fail on any reachable machine.
 
 **The stronger test: internal authoring mistakes get no guard in code.**
 
-- a duplicate row in a hand-maintained table
+- a duplicate entry in a hand-maintained table
 - a typo in a const
 - a name misspelled in literal data
 
@@ -184,8 +195,8 @@ Only engine/runtime tests use the public API (below).
 
 **Header shape:** every test file opens with the same shape, nothing else:
 
-- line 1: the title, one line, it names the surface under test
-- next: `Test that <the single behavior the test asserts>`
+- line 1: the title, one line, it identifies the surface under test
+- then: `Test that <the single behavior the test asserts>`
 - a blank line, then the run command verbatim to the end
 - no mechanism narration, no journey, the linter rule
   `test-header-testthat` enforces the shape
@@ -218,7 +229,7 @@ at module scope via template helpers:
 
 - Nim templates do **not** scope `var` declarations: a module-level `template runKernel(...)`
   containing `var engine = newEngine(runCuda)` keeps every `engine` alive until program exit.
-- CUDA contexts are expensive: one live context holds a large device-memory reservation,
+- CUDA contexts are expensive: one live context contains a large device-memory reservation,
   only returned on destruction. N module-scope contexts can exhaust the GPU,
   `CUDA_ERROR_OUT_OF_MEMORY` on tiny allocs, `t_cuda_if_expr` documents the fix.
 - A `proc` scopes its locals naturally: resources are released when the proc returns, so N
@@ -226,7 +237,7 @@ at module scope via template helpers:
 - Module-scope `const` kernel sources are fine: only runtime objects, engines created via
   `newEngine(runCuda)`/`newEngine(runOpenCL)` etc., must be function-local.
 
-Exception: tests for backends not supported in the current environment.
+Exception: tests for backends not supported in the environment.
 For those:
 
 1. Do a **sanity check** by inspecting the generated code text
@@ -259,7 +270,7 @@ at 2 lines and 3 one-liner bullets.
 ## Engine API, per-target notes
 
 The engine lifecycle: `newEngine(runX)` → `ingest(source)` → `getArtifact()` → `launchKernel`.
-Re-ingest replaces the context, RAII releases the old one.
+Re-ingest replaces the context, RAII releases the replaced context.
 The args tuple order matches the kernel params minus the output, scalars are by-value
 (4-byte), pointers become device buffers.
 
@@ -334,7 +345,7 @@ so the IR only ever contains canonical names.
 | `reduceAdd` | `warpReduceAdd` (emitted `__forceinline__` template) | `sub_group_reduce_add` | `subgroupAdd` | `subgroupAdd` (no directive; subgroups device feature, see note) |
 | `reduceMax` | `warpReduceMax` (emitted `__forceinline__` template) | `sub_group_reduce_max` | `subgroupMax` | `subgroupMax` (no directive; subgroups device feature, see note) |
 
-- CUDA and OpenCL name the vector coordinates per component (`d` is the accessed component).
+- CUDA and OpenCL state the vector coordinates per component (`d` is the accessed component).
   Whole-value uses of the coordinate vectors are out of scope.
 - WGSL injects one `@builtin(...)` kernel param per referenced canonical coordinate,
   and the body references the param name. Generated WGSL text therefore changes
@@ -417,8 +428,7 @@ To keep traces precise:
 
 **One statement per line.**
 Never put multiple statements on the same line with `;`.
-Every `let`, `var`, `const`, `if`, `for`, `while`, assignment, expression statement
-must be on its own line.
+Every `let`, `var`, `const`, `if`, `for`, `while`, assignment, expression statement must be on its own line.
 
 Wrong:
 
@@ -437,5 +447,4 @@ C[1] = b
 ```
 
 Rationale: `;` kills debuggability, you can't set breakpoints per-statement,
-stack traces lose line-level precision, and generated CUDA errors are harder
-to map back to source.
+stack traces lose line-level precision, and generated CUDA errors are harder to map back to source.

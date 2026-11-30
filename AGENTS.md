@@ -1,17 +1,37 @@
 # Tattletale Agent Guidelines
 
-AI coding tool guidelines for Tattletale repo.
+AI coding tool guidelines for the Tattletale repository.
+
+## Golden rules and key facts
+
+| Rule |
+|------|
+| Read the AGENTS.md of the directory before you edit it |
+| Read `.agents/skills/engineering-discipline/SKILL.md` before any edit |
+| Read `.agents/skills/writing-docs/SKILL.md` for doc comments |
+| Never use `std/unittest`. Use `runCppTest` from `libtorch_testutils` |
+| Never import `TorchTensor`, `CppVector`, `CppTuple`, `IntArrayRef`, `ArrayRef`, `CppString` past `tensors.nim` / `tensors_nn.nim` |
+| Never import `src/raw/abi/` or `src/raw_libtorch` from application code |
+| Never use `nim check` in C mode for libtorch code |
+| Always run Python via `uv run` |
+| Always move tensors to CUDA with `.cuda()` and `kCUDA` for CUDA tests |
+| Build tasks come from `config.nims`. Run `nim <task>` from the repository root |
 
 ## Project
 
-AI inference library in Nim (C++ backend) wrapping libtorch. Tensor ops, safetensors loading, tokenizers, transformer layers.
+The project is an AI inference library in Nim with a C++ backend that wraps libtorch.
+It provides tensor operations, safetensors loading, tokenizers, and transformer layers.
 
-Python only for test-vector generation (`uv run`). Dev: prefer PyTorch from `uv` / `.venv` for reference vectors,
-using Python 3.14 per `pyproject.toml`, not the system Python.
+Python is used only for test-vector generation.
+Use `uv run`.
+Develop with PyTorch from `uv` / `.venv` for reference vectors.
+Use Python 3.14 per `pyproject.toml`. Do not use the system Python.
 
 ## Build / Test / Lint
 
-### Dependencies (from `config.nims`)
+### Dependencies
+
+From `config.nims`:
 
 ```bash
 nim install_deps          # runtime: nimpy, jsony, stew, packedjson, iface
@@ -20,9 +40,10 @@ nim install_deps_dev      # dev: zip (vendor libtorch), chronos (download test t
 
 ### Tests
 
-All test tasks come from `config.nims` (`nim <task>` from this dir). Each task scans a `tests/` dir
-recursively for files named `test_*` or `t_*` and compiles them with `nim c` (C backend) into
-`build/tests/<file>`. Everything else (`manual_` fixtures, helpers) is skipped.
+All test tasks come from `config.nims`. Run `nim <task>` from this directory.
+Each task scans a `tests/` directory recursively for files named `test_*` or `t_*`.
+It compiles them with `nim c` (C backend) into `build/tests/<file>`.
+Everything else (`manual_` fixtures, helpers) is skipped.
 
 ```bash
 nim test_libtorch
@@ -38,9 +59,8 @@ nim test_crucible_vulkan_via_hlsl
 nim test_crucible_webgpu
 ```
 
-GPU-backed tasks (test_crucible_nvrtc / _opencl and the workspace/ceramic/tests/gemm manual_* tests)
-require a CUDA GPU with compute capability ≥ 12.0 (sm_120) and fail loudly
-(quit(1)) without one.
+GPU backed tasks require a CUDA GPU with compute capability ≥ 12.0 (`sm_120`).
+They fail loudly (`quit(1)`) without one.
 
 Single file:
 
@@ -60,18 +80,17 @@ nim make_pytoktoktok          # build pytoktoktok.so for Python import
 
 ### Python
 
-Always `uv run`. `.venv` managed by `uv`:
+Always use `uv run`. `.venv` is managed by `uv`:
 
 ```bash
 uv run --group test-vectors python workspace/module/tests/testgen/generate_vectors.py
 ```
 
-### CUDA Tests
+### CUDA tests
 
-If working within this dir, the following might not be needed:
-`tattletale/workspace/libtorch/vendor/libtorch.nim` is configuring rpath
+`tattletale/workspace/libtorch/vendor/libtorch.nim` configures rpath.
 
-To run tests on CUDA, use `LD_PRELOAD` to inject `libtorch_cuda.so` at runtime:
+Build normally. Run with `LD_PRELOAD` to inject `libtorch_cuda.so`:
 
 ```bash
 # Build normally (no -d:cuda needed)
@@ -87,40 +106,45 @@ build/wip/test_*.nim
 
 Test code must move tensors to CUDA via `.cuda()` and `kCUDA` device.
 
-### Code Analysis
+### Code analysis
 
-`nim cpp` only. `nim check` in C mode lies about C++ exceptions. Hard error on libtorch imports:
+Use `nim cpp` only. `nim check` in C mode lies about C++ exceptions.
+Hard error on libtorch imports:
 
-```text
+```
 "You are running 'nim check' in C mode. It will misreport that C++ exceptions can't be caught because they aren't ref objects."
 ```
 
-## Architecture: Tensor Layer
+## Architecture: Tensor layer
 
-### `Tensor` — Ref Wrapper
+### Tensor: Ref wrapper
 
-`TorchTensor` (raw `importcpp: "torch::Tensor"`) never public. Wrapped in `ref object` `Tensor` (`tensors.nim:29`):
+`TorchTensor` (raw `importcpp: "torch::Tensor"`) is never public.
+It is wrapped in `ref object` `Tensor` (`tensors.nim:29`):
 
 ```nim
 type Tensor* = ref object
   raw: TorchTensor
 ```
 
-Avoids Nim C++ FFI issues with value types in containers (copy-ctor, `=wasMoved`, `{}` default init).
+This avoids Nim C++ FFI issues with value types in containers.
+The issues are copy-ctor, `=wasMoved`, and `{}` default init.
 
-**Contract:** No C++ types (`TorchTensor`, `CppVector`, `CppTuple`, `IntArrayRef`, `ArrayRef`, `CppString`) leak past
-`tensors.nim` / `tensors_nn.nim`. `workspace/libtorch` (`libtorch.nim:1-2`) only re-exports those two.
+Requirement: No C++ types leak past `tensors.nim` / `tensors_nn.nim`.
+Allowed types are `TorchTensor`, `CppVector`, `CppTuple`, `IntArrayRef`, `ArrayRef`, `CppString`.
+`workspace/libtorch` (`libtorch.nim:1-2`) only re-exports those two.
 
-### `wrapLibtorch:` Macro — Auto-Forwarding
+### wrapLibtorch macro, auto-forwarding
 
-`tensors.nim:177`. Inside `wrapLibtorch:` block, every `proc`/`func` gets:
+`tensors.nim:177`. Inside a `wrapLibtorch:` block, every `proc`/`func` receives:
 
-1. `{.inline.}` auto-added
+1. `{.inline.}` added automatically
 2. C++ exceptions → `LibTorchDefect` via `convertLibTorchExceptions` (`tensors.nim:71`)
 3. Return wrapped via `wrapTorchTensor` (`tensors.nim:43`), a no-op for non-Tensor returns
-4. Inputs unwrapped via `unwrapArg` (`tensors.nim:121`) — `Tensor` → `.raw`, `varargs[int]` → `asTorchView`, `typedesc` → `toScalarKind`
+4. Inputs unwrapped via `unwrapArg` (`tensors.nim:121`).
+`Tensor` → `.raw`, `varargs[int]` → `asTorchView`, `typedesc` → `toScalarKind`
 
-**Bare signatures** (~95% of procs). `autoForward` (`tensors.nim:138`) generates forwarding body:
+Simple signatures (~95% of procs). `autoForward` (`tensors.nim:138`) generates forwarding body:
 
 ```nim
 wrapLibtorch:
@@ -131,7 +155,7 @@ wrapLibtorch:
 
 `autoForward` generates this body: `{.inline.} convertLibTorchExceptions: wrapTorchTensor: F.zeros(asTorchView(size))`
 
-**Explicit bodies** bypass auto-forward. Write wrapping manually (`tensors.nim:505`):
+Explicit bodies bypass auto-forward. Write wrapping manually (`tensors.nim:505`):
 
 ```nim
 func `<.`*(a: Tensor, b: Tensor): Tensor {.inline.} =
@@ -140,70 +164,72 @@ func `<.`*(a: Tensor, b: Tensor): Tensor {.inline.} =
       F.lt(a.raw, b.raw)
 ```
 
-Templates always explicit (`tensors.nim:392`):
+Templates are always explicit (`tensors.nim:392`):
 
 ```nim
 template sizes*(a: Tensor): openArray[int] =
   F.sizes(a.raw).asNimView()
 ```
 
-**`wrapTorchTensor`** (`tensors.nim:43`): `when typeof(...)` dispatch — `TorchTensor` → `Tensor`, `CppVector[TorchTensor]` → `seq[Tensor]`, `CppTuple2` → tuple. No-op else.
+`wrapTorchTensor` (`tensors.nim:43`): `when typeof(...)` dispatch.
+`TorchTensor` → `Tensor`, `CppVector[TorchTensor]` → `seq[Tensor]`, `CppTuple2` → tuple.
+No-op otherwise.
 
-### C++ Exception Handling
+### C++ exception handling
 
 `LibTorchDefect` inherits `Defect` (`tensors.nim:69`), which keeps `raises: []` clean.
 
-`convertLibTorchExceptions` (`tensors.nim:71`) catches `TorchError` (`c10::Error`) and re-raises it
-as `LibTorchDefect` with the `.what()` message.
+`convertLibTorchExceptions` (`tensors.nim:71`) catches `TorchError` (`c10::Error`).
+It re-raises it as `LibTorchDefect` with the `.what()` message.
 
 `LibTorchDefect` is exported, so test harnesses can `except LibTorchDefect`.
 
-### Module Structure (libtorch)
+### Module structure (libtorch)
 
 ```
-workspace/libtorch/libtorch.nim        — re-export: tensors + tensors_nn [line 1-2]
+workspace/libtorch/libtorch.nim        : re-export tensors + tensors_nn [line 1-2]
 
 PUBLIC (no C++ types leak):
-  src/tensors.nim          — Core wrapper (Tensor + ~500 procs)
-  src/tensors_nn.nim       — NN functional (activations, losses, SDPA)
-  src/tensors_py.nim       — Nim ↔ Python Tensor bridge
+  src/tensors.nim          : Core wrapper (Tensor + ~500 procs)
+  src/tensors_nn.nim       : NN functional (activations, losses, SDPA)
+  src/tensors_py.nim       : Nim ↔ Python Tensor bridge
 
 INTERNAL (not exported):
-  src/raw/abi/torch_tensors.nim   — Pure C++ FFI (~265 procs)
-  src/raw/abi/neural_nets.nim     — C++ FFI neural net API
-  src/raw/abi/c10.nim             — TorchError, IntArrayRef
-  src/raw/abi/std_cpp.nim         — CppStdException, what()
-  src/raw/torch_tensors_sugar.nim — asTorchView, indexing macros
-  src/raw_libtorch.nim            — Re-exports raw modules
+  src/raw/abi/torch_tensors.nim   : Pure C++ FFI (~265 procs)
+  src/raw/abi/neural_nets.nim     : C++ FFI neural net API
+  src/raw/abi/c10.nim             : TorchError, IntArrayRef
+  src/raw/abi/std_cpp.nim         : CppStdException, what()
+  src/raw/torch_tensors_sugar.nim : asTorchView, indexing macros
+  src/raw_libtorch.nim            : Re-exports raw modules
 ```
 
 ## Testing
 
-### Pre-commit linter hooks
+### Pre-commit linter checks
 
-Activate once per clone. Hooks are not cloned, the repo ships the scripts,
-one command activates them:
+Activate once per clone. Files are not cloned. The repository ships the scripts.
+One command activates them:
 
     git config core.hooksPath .githooks
 
 or run the `nim hooks_setup` task.
 
-The hook routes staged files to the linters and blocks the commit on any
-counted finding. Fix the finding, never widen the linter.
+The check routes staged files to the linters and blocks the commit on any counted finding.
+Fix the finding, never widen the linter.
 
 Routing:
 
-- doc comments: every staged `.md` file and every file under `.agents/`
-- gen scripts, fixtures, and suite Nim files under `workspace/transformers/tests/`
+* doc comments: every staged `.md` file and every file under `.agents/`
+* gen scripts, fixtures, and suite Nim files under `workspace/transformers/tests/`
 
 Rule tables live in the linter headers:
 
-- `workspace/transformers/tests/linters/`
-- `.agents/skills/writing-docs/tools/lint_docs.py`.
+* `workspace/transformers/tests/linters/`
+* `.agents/skills/writing-docs/tools/lint_docs.py`.
 
-### `runCppTest` from `libtorch_testutils`
+### runCppTest from libtorch_testutils
 
-Use for ALL tests. Catches C++ exceptions, `quit(1)` on failure.
+Use for ALL tests. It catches C++ exceptions and calls `quit(1)` on failure.
 
 ```nim
 import
@@ -222,50 +248,52 @@ when isMainModule:
   runTests()
 ```
 
-**NEVER `std/unittest`.** Cannot catch C++ exceptions. Happy-path-only tests still need `runCppTest` for error coverage.
+**NEVER `std/unittest`.** It cannot catch C++ exceptions.
+Happy-path-only tests still need `runCppTest` for error coverage.
 
-### `runCppTest` API (`libtorch_testutils.nim`)
+### runCppTest API (libtorch_testutils.nim)
 
-- `runCppTest(name, body)` (`:70`): PASS/FAIL print, `quit(1)` on fail
-- `catchExceptions(body)` (`:26`): `true`/`false` return, catches `TorchError`, `CppStdException`,
-  `LibTorchDefect`, `CatchableError`, `Defect`
-- `assertAllClose(actual, expected, rtol, abstol)` (`:90`): Tensor tolerance comparison
-- `assertShape(tensor, expectedShape)` (`:119`): Shape check
-- `printTensor(t, label)` / `printTensorShape(t, label)` (`:159/167`): Debug
-- `dataPtrHex(t)` / `shapePtrHex(t)` (`:186/190`): Pointer aliasing debug
-- `traceExec(body)` (`:146`): Statement execution tracer
+| API | Description |
+|-----|-------------|
+| `runCppTest(name, body)` `:70` | PASS/FAIL print, `quit(1)` on fail |
+| `catchExceptions(body)` `:26` | returns `true`/`false`. Catches `TorchError`, `CppStdException`, `LibTorchDefect`, `CatchableError`, `Defect` |
+| `assertAllClose(actual, expected, rtol, abstol)` `:90` | Tensor tolerance comparison |
+| `assertShape(tensor, expectedShape)` `:119` | Shape check |
 
-### Test Org
+| API | Description |
+|-----|-------------|
+| `printTensor(t, label)` / `printTensorShape(t, label)` `:159/167` | Debug |
+| `dataPtrHex(t)` / `shapePtrHex(t)` `:186/190` | Pointer aliasing debug |
+| `traceExec(body)` `:146` | Statement execution tracer |
 
-- CI: `tests/test_*.nim` / `tests/t_*.nim`
-- Manual: `tests/manual_test_*.nim` (multi-GB models)
-- Fixtures: `tests/fixtures/`
-- Fixtures generator: `tests/testgen/`
-- `const FIXTURES_DIR = currentSourcePath().parentDir() / "fixtures"`
+### Test organization
 
-### Test Discipline
+* CI: `tests/test_*.nim` / `tests/t_*.nim`. Manual: `tests/manual_test_*.nim` (multi-GB models)
+* Fixtures: `tests/fixtures/` and generator `tests/testgen/`
+* `const FIXTURES_DIR = currentSourcePath().parentDir() / "fixtures"`
 
-- Don't change tests to pass. Proof needed. Python verification script if test wrong.
-- Comment-out OK for focus. Re-enable before finish.
-- Compile ≠ work. Tests prove work.
+### Test discipline
 
-## Code Style
+* Do not change tests to pass. Provide proof. Use a Python verification script if the test is wrong.
+* Comment out code for focus. Re-enable before finish.
+* Compile ≠ work. Tests prove work.
+
+## Code style
 
 ### General
 
-- Nim 2.2.0+. C++ backend (`nim cpp`).
-- **Comments scale with need.** Short internal procs get no comment.
-  Comments carry usage contracts for public procs, background context,
-  non-trivial control flow.
-  Doctrine: `.agents/skills/engineering-discipline/SKILL.md`.
-- For tensor-heavy code, include expected shapes in comments to ease debugging.
+* Nim 2.2.0+. C++ backend (`nim cpp`).
+* Comments scale with need. Short internal procs receive no comment.
+Comments carry usage requirements for public procs, background context, and non-trivial control flow.
+Doctrine: `.agents/skills/engineering-discipline/SKILL.md`.
+* For tensor-heavy code, include expected shapes in comments to ease debugging.
 
-### File Org
+### File organization
 
-- Re-export at root: `workspace/mylib/mylib.nim` exports `src/mylib`
-- Tests: `workspace/module/tests/`
-- Fixtures: `workspace/module/tests/fixtures/`
-- Tasks: `config.nims` only, **NEVER `.nimble` files.**
+* Re-export at root: `workspace/mylib/mylib.nim` exports `src/mylib`
+* Tests: `workspace/module/tests/`
+* Fixtures: `workspace/module/tests/fixtures/`
+* Tasks: `config.nims` only. Never use `.nimble` files.
 
 ### Imports
 
@@ -286,33 +314,34 @@ import ./internal {.all.}             # Friend modules: test internals
 ```
 
 **libtorch imports**:
-- `workspace/libtorch`: the public API
-- `workspace/libtorch as F`: the short alias
-- `workspace/libtorch/src/tensors`: the direct import
-- **NEVER** `src/raw/abi/` or `src/raw_liborch` from app code
+
+* `workspace/libtorch`: the public API
+* `workspace/libtorch as F`: the short alias
+* `workspace/libtorch/src/tensors`: the direct import
+* **NEVER** `src/raw/abi/` or `src/raw_libtorch` from application code
 
 **Friend modules:** `import ./internal {.all.}` exposes private symbols for testing. Use from sibling test modules only.
 
 ### Naming
 
-- Types: PascalCase, `*` public (`BPETokenizer*`)
-- Procs: camelCase, `*` public (`compilePcre2*`)
-- Consts: PascalCase (`MaxInt`, `MAX_HEADER_SIZE`)
-- Vars: camelCase (`errorCode`)
+* Types: PascalCase, `*` public (`BPETokenizer*`)
+* Procs: camelCase, `*` public (`compilePcre2*`)
+* Consts: PascalCase (`MaxInt`, `MAX_HEADER_SIZE`)
+* Vars: camelCase (`errorCode`)
 
-### Type System
+### Type system
 
-- `{.final.}` for sealed types
-- Value > ref for perf
-- `distinct` for type safety
-- `enum` for type-safe constants
+* `{.final.}` for sealed types
+* Value > ref for performance
+* `distinct` for type safety
+* `enum` for type-safe constants
 
-### Error Handling
+### Error handling
 
-- Exceptions for unrecoverable (logic bug, key dependency missing, preconditions/invariant failures, ...)
-- Document error model in headers
-- `Result[T, Err]` pattern for fallible ops (bad user input, network connectivity, ...)
-- `newException(Type, message)` for raising
+* Use exceptions for unrecoverable conditions (logic bug, key dependency missing, precondition/invariant failures, ...)
+* Document error model in headers
+* Use `Result[T, Err]` pattern for fallible ops (bad user input, network connectivity, ...)
+* Use `newException(Type, message)` for raising
 
 ### Patterns
 
@@ -337,23 +366,24 @@ proc `=destroy`(code: Pcre2Code) =
     code_free(code.code)
 ```
 
-### Tensor Equality
+### Tensor equality
 
-| Type | Method | Desc |
-|------|--------|------|
+| Type | Method | Description |
+|------|--------|-------------|
 | Referential | `a == b` (Nim `ref`) | Same Nim ref |
 | LibTorch same | `is_same(a, b)` | Same internal ptr |
 | Value | `equal(a, b)` → `bool` | Same values + shape |
 | Tolerance | `allClose(a, b, rtol, abstol)` → `bool` | Float comparison |
 | Element-wise | `eq(a, b)` → `Tensor` | Bool Tensor |
 
-No `==` overload. Referential = default `ref` behavior.
+No `==` overload. Referential is default `ref` behavior.
 
-### Adding Wrappers
+### Adding wrappers
 
-Inside an existing `wrapLibtorch:` block. The two modes:
+Inside an existing `wrapLibtorch:` block.
+Two modes:
 
-**Bare** (auto-forward, ~95%):
+**Simple** (auto-forward, ~95%):
 
 ```nim
 wrapLibtorch:
@@ -372,23 +402,32 @@ wrapLibtorch:
         F.myComplexOp(a.raw, someComputedArg)
 ```
 
-`tensors_nn.nim` uses the same `wrapLibtorch:` block (`:32`). It imports `./tensors {.all.}` for infra,
+`tensors_nn.nim` uses the same `wrapLibtorch:` block (`:32`).
+It imports `./tensors {.all.}` for infra.
 `privateAccess(Tensor)` gives direct `.raw` access.
 
-### Common Pitfalls
+### Common pitfalls
 
-1. Missing `import std/sequtils` when `mapIt` is used
-2. Wrong workspace path (use `workspace/module`)
-3. Module-level FFI vars → C++ brace init error
-4. Missing `result =` in case branches
-5. Shadowing `result` special variable
-6. `nim check` instead of `nim cpp` → false C++ exception warnings
-7. Plain `python` invoked where the task needs `uv run`
-8. Never `std/unittest`, use `runCppTest` (`libtorch_testutils`)
-9. Import `TorchTensor` from app code → always `Tensor`
-10. Missing `convertLibTorchExceptions:` in explicit `wrapLibtorch:` bodies
+Part 1:
 
-### License Header
+* Missing `import std/sequtils` when `mapIt` is used
+* Wrong workspace path (use `workspace/module`)
+* Module-level FFI vars → C++ brace init error
+* Missing `result =` in case branches
+
+Part 2:
+
+* Shadowing `result` special variable
+* `nim check` instead of `nim cpp` → false C++ exception warnings
+* System `python` invoked where the task needs `uv run`
+* Never `std/unittest`, use `runCppTest` (`libtorch_testutils`)
+
+Part 3:
+
+* Import `TorchTensor` from app code → always `Tensor`
+* Missing `convertLibTorchExceptions:` in explicit `wrapLibtorch:` bodies
+
+### License header
 
 ```nim
 # Tattletale
