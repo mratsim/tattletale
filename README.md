@@ -7,7 +7,7 @@ See motivation and MVP goals at https://github.com/mratsim/tattletale/issues/1
 
 See also a presentation made to the Compute! Paris 2026: [Presentations/2026-11-06 - Compute Paris 2026.pdf](<./Presentations/2026-11-06 - Compute Paris 2026.pdf>)
 
-**Tattletale currently provides composable primitives build on top of each other:**
+**🧩 Tattletale currently provides composable primitives build on top of each other:**
 - A **tile programming model** (Ceramic)
 - An ergonomic **cross-backend implementation of CuTe/Cutlass Layout Algebra** (Ceramic)
 - The ability to **codegen GPU kernel, at compile-time or runtime from the same Nim language** (Crucible):
@@ -19,7 +19,7 @@ See also a presentation made to the Compute! Paris 2026: [Presentations/2026-11-
   - OpenCL
   - WebGPU for in-browser kernels
 
-**TL;DR of goals:**
+**🎯 TL;DR of goals:**
 - High-performance LLM inference:
   - concurrent queries, 1M+ context per queries, low latency
 - Embeddable: Single-binary, callable from C, C++, Rust, Python, ...
@@ -29,11 +29,11 @@ See also a presentation made to the Compute! Paris 2026: [Presentations/2026-11-
 - Diffusion models support
 - First class support of EXL3 quantization, the SOTA quantization in 2026 with random Welsh-Hadamard transforms, trellis and lattice codebooks.
 
-Killer apps:
+✨ Killer apps:
 - Being an engine embeddable in a game that can handle parallel NPC dialogs and actions
 - Text + Audio + Video assistant on desktop and phone with concurrent agents handling
 
-Stretch goal because it's fun: compiling Nvidia TileIR on any backend, i.e. make the Crucible have 2 frontend, Nim and Nvidia TileIR
+🔭 Stretch goal because it's fun: compiling Nvidia TileIR on any backend, i.e. make the Crucible have 2 frontend, Nim and Nvidia TileIR
 
 ## Highlights
 
