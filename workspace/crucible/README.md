@@ -21,7 +21,7 @@ It is the base layer of the tattletale GPU stack: kernels, layout algebra, tile 
   NVRTC compiles CUDA to PTX, glslangValidator compiles GLSL to SPIR-V.
 - The host-side runtimes under [`src/runtime/backends/`](src/runtime/backends/), backed by the ABIs under
   [`src/abis/`](src/abis/), load and launch the results.
-- The Metal runtime compiles MSL on-device via `newLibraryWithSource`, it needs no external CLI.
+- The Metal runtime compiles MSL on-device via `newLibraryWithSource`, without an external CLI.
 
 Because it is a code generator, "correctness" of a feature means the emitted code compiles
 *and* computes the right result, which is why every test must call `engine.launchKernel()`,
@@ -73,7 +73,7 @@ so the IR only ever contains canonical names, with no alias tables or name-to-ki
 
 Notes:
 
-- **CUDA and OpenCL name the vector coordinates per component**, `d` is the accessed component
+- **CUDA and OpenCL index vectors per component**, `d` is the accessed component
   (`x`/`y`/`z`). OpenCL emits a literal dimension (`get_global_id(0)`), CUDA folds it into
   `(blockIdx.d*blockDim.d+threadIdx.d)`.
   Whole-value uses of the coordinate vectors are out of scope.
@@ -86,7 +86,7 @@ Notes:
   in a `webgpu:` kernel is a loud compile error. `thread_index_in_threadgroup` maps to WGSL's
   native `local_invocation_index` instead of a composed formula.
 
-- **Alias families**, the Nim names that expand to the canonical name:
+- **Alias families**, the Nim aliases expanding to the canonical identifier:
 
 | Backend | Alias names |
 | --- | --- |
@@ -101,7 +101,7 @@ Notes:
   `get_global_size` is excluded from the vocabulary, it is OpenCL-only native.
 - **No OpenCL `get_*` registration.**
 - The OpenCL work-item names are template aliases in `builtins_catalog.nim`,
-  they expand to canonical names during Nim semantic analysis. The name-only registration path never consults the list,
+  they expand to canonical identifiers during Nim semantic analysis. Registration without alias data never consults the list,
   so no codegen registration exists for them.
 
 ## Source layout
@@ -122,7 +122,7 @@ workspace/crucible/
       builtins_gpu_types.nim    float16, bfloat16, fp8e4m3, fp8e5m2
       builtins_warp_sync_reductions.nim  reduceAdd, reduceMax
       builtins_atomics.nim      atomicFetchAdd
-      builtins_pragmas.nim      Backend pragmas: workgroup, builtin, smem, ...; `exportc` names the kernel entry point
+      builtins_pragmas.nim      Backend pragmas: workgroup, builtin, smem, ...; `exportc` marks the kernel entry point
       builtins_compilermagic.nim  CompileTarget, ccGetBackend
     codegen/
       gpu_compiler.nim            Entry point: `cuda:`/`opencl:`/`glsl:`/`hlsl:`/`webgpu:`/`metal:` macros
@@ -130,7 +130,7 @@ workspace/crucible/
         nim_to_crucible.nim            Frontend: pure 1:1 Nim AST -> IR translator
         nim_type_resolvers.nim  Type/overload resolution
       ir/
-        ast_datatypes.nim     IR types: GpuAst, GpuType, GpuContext, Symbol, fnTable
+        ast_datatypes.nim     IR types: GpuAst, GpuType, Symbol, fnTable
         ast_type_resolvers.nim  IR type helpers
         ast_type_constructors.nim Type constructors
       passes/

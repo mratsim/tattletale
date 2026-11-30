@@ -75,10 +75,8 @@ Type identity uses two contracts.
 `src/codegen/ir/cirv2_pretty.nim` renders the tree as an s-expression dump for tests
 and pass development.
 
-`src/codegen/ir/ast_datatypes.nim` keeps the small cross-boundary vocabulary.
-`BackendKind` names runtime engines, `GpuTypeKind` enumerates builtin scalar and vector types.
-`GpuContext` is the compilation state handed to a printer.
-Its `module` field is the CIRv2 module after the pass registry.
+`src/codegen/ir/cirv2_lang.nim` defines the CIRv2 vocabulary.
+Printers receive a `CirModule` directly. No printer-state type exists.
 
 ## Pipeline
 
@@ -127,14 +125,13 @@ Divergence starts at reserved-word rename.
 | --- | --- |
 | `PassKind` | `pkValidation` refuses on invariant violation, `pkTransform` rewrites IR, `pkAnalysis` computes metadata and changes nothing |
 | `CirPass` | Name, kind, description, `run` over module |
-| `runPasses` | Executes registry in registration order, refuses a `pkTransform` registered after a `pkAnalysis`, returns first refusal, runs `verifyModule` once at final pass boundary when module sets `verifyIR` |
+| `runPasses` | Executes registry in registration order, refuses a `pkTransform` registered after a `pkAnalysis` via `raiseAssert`, runs `verifyModule` after the last transform when transforms exist or after the last pass when none exist, when module sets `verifyIR` |
 
 The table in `gpu_compiler.nim` is the single source of execution order:
 one ordered column per target, entry position is execution position, no scheduler.
-A pass run takes the module in place and returns its refusal:
-empty string when clean, else first refusal.
+A pass run takes the module in place and refuses via `raiseAssert` on error. It returns no value.
 
-Refusal channel is pure strings, no exceptions cross pipeline.
+Refusals surface as compile-time errors via macros and `raiseAssert`.
 
 ### Target lowering and analysis
 
@@ -253,10 +250,10 @@ Batching lifecycle:
 flowchart LR
   A[engine.recordBatch()] --> B[batch.enqueue<<grid,blk>> kernel]
   B --> C[staging via ctgPendingKernels and ctgGenerationCount]
-  C --> D[finalize computes ctgArtifact for generation]
+  C --> G[submit = finalize + replay]
+  G --> D[finalize computes ctgArtifact for generation]
   D --> E[engine.ingest artifact, no-op on identical source]
   E --> F[replay launches entries in order]
-  F --> G[submit = finalize + replay]
 ```
 
 ## Enforcement map
@@ -273,12 +270,12 @@ flowchart LR
 
 ## Refusals and testing
 
-Refusals flow end to end as strings, no exceptions cross pipeline.
+Refusals surface as compile-time errors.
 
 | Stage | Refusal path |
 | --- | --- |
 | Frontend | `lowerCirv2` returns first refusal, macro raises as compile error |
-| Passes | `runPasses` returns first pass refusal, macro raises |
+| Passes | `runPasses` refuses via `raiseAssert`, macro raises |
 | Printer | Walk records first refusal, `codegenModule` raises |
 
 No negative-compile test runs automatically, expected compile failure is `manual_` file run by hand.
@@ -292,7 +289,7 @@ Compiler change answers behavioral checks, never byte identity.
 * runtime performance is unchanged
 * maintenance line count goes down
 
-Every test launches through `engine.launchKernel()` or `engine.launchDeviceFn()`,
+Most tests launch through `engine.launchKernel()` or `engine.launchDeviceFn()`. IR-level tests verify the compiler without an engine.
 ingestion alone is not a test.
 `AGENTS.md` documents test conventions and run commands.
 
