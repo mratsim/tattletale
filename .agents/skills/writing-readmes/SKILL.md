@@ -43,7 +43,7 @@ Bad, labelled catalogue form:
 
 ## Context before code
 
-Explain the problem the package solves, where it sits in the stack, and what it does not do.
+Explain the problem the package solves, where it is placed in the stack, and what it does not do.
 Use simple sentences. Avoid implementation detail.
 
 The reader needs a why before a what.

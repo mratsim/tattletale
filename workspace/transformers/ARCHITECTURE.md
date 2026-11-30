@@ -116,7 +116,7 @@ The cache is `src/stateful/kvcache.nim` and is a PagedRadixTrie with path compre
 Key properties:
 
 * No hashmaps. Hashmaps add compute and forbid early exit.
-* No global heap eviction. Eviction uses statistics after `graftPages`.
+* No global heap eviction. Eviction uses statistics after page grafting.
 * WAVL tree is an LPM index. Comparator returns signed mismatch position.
 
 The Lean 4 formalization spans `src/stateful/kvcache.lean`, `formalities/kvcache.lean` and `formalities/wavl_tree.lean`.
@@ -141,7 +141,7 @@ A new architecture, layer, or codec requires a test tree.
 * suites: fixture-replay tiers and analytic suites
 * assert surface `assertStats` / `assertArgMax` in `tests/harness/README.md`
 
-The full recipe lives in the testing skill with `tests/README.md`.
+The full recipe is in `tests/README.md`.
 
 Skipped recipes fail the commit.
 

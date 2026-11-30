@@ -8,7 +8,7 @@
 * `crucible` emits native GPU code for CUDA, OpenCL, Vulkan and WebGPU.
 
 * The layer stack is documented in the Mermaid diagram in this file.
-* File paths, module names and extension points are frozen.
+* File paths, module names and extension points are fixed.
 
 ## Overview
 
@@ -86,7 +86,7 @@ The data flow runs top-down from an inference goal to emitted GPU code.
 * wraps the C++ libtorch runtime
 * tensors in [`workspace/libtorch/src/tensors.nim`](workspace/libtorch/src/tensors.nim)
 * tensors nn in [`workspace/libtorch/src/tensors_nn.nim`](workspace/libtorch/src/tensors_nn.nim)
-* README states libtorch dependency is planned for removal
+* README states libtorch dependency removal not implemented (assumed).
 
 **`ceramic`** ([`workspace/ceramic/ceramic.nim`](workspace/ceramic/ceramic.nim))
 * layout-algebra library, CuTe port

@@ -1,7 +1,7 @@
 # Crucible Architecture
 
 Crucible generates GPU source or SPIR-V binary from Nim kernel bodies at compile time.
-The design uses one intermediate representation CIRv2, one pass pipeline,
+The design uses one intermediate representation CIRv2, a compile-time IR, one pass pipeline, a sequence of IR transforms,
 one printer per target. Crucible acts as a compiler.
 
 ## Position in the stack
@@ -43,7 +43,7 @@ Shape rules:
 | --- | --- |
 | Control flow | Statement-based: `sIte`, `sLoop`, `sCase`, `sScope` |
 | Calls | `eCall` is an ordinary value node in any operand position, statement calls stay `sCall` |
-| Typing | Every typed operation states its type, the `(add Type a b)` discipline of the Leng grammar |
+| Typing | Every typed operation states its type, the `(add Type a b)` discipline where each operation lists its result type before its arguments |
 | Inline assembly | First-class: `sAsm`, and `{.emit.}` lowers to the same shape as `sEmit` |
 
 Tree composition:
@@ -71,7 +71,7 @@ Type identity uses two contracts.
   First registration wins, so two type texts reaching one structure share one
   registered struct and one name
 
-`src/codegen/ir/cirv2_build.nim` supplies constructors.
+`src/codegen/ir/cirv2_build.nim` defines the constructors.
 `src/codegen/ir/cirv2_pretty.nim` renders the tree as an s-expression dump for tests
 and pass development.
 

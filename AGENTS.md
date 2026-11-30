@@ -4,6 +4,15 @@ AI coding tool guidelines for the Tattletale repository.
 
 ## Golden rules and key facts
 
+* No speculative code. A feature nobody asked for, an option nobody sets, an abstraction with one implementation dies before it enters.
+* No overdefensive code. A covered failure gets no second guard.
+* No guard without a failing input. A check states the input that fails it, or it is a deletion candidate.
+
+* Check the preexisting primitives first.
+* No paraphrase comments. A comment that translates visible code into English words is deleted.
+* No how-narration comments. A comment that paraphrases visible code or narrates obvious steps dies.
+  Narration of non-trivial control flow the code cannot show is content.
+
 | Rule |
 |------|
 | Read the AGENTS.md of the directory before you edit it |
@@ -14,12 +23,12 @@ AI coding tool guidelines for the Tattletale repository.
 | Never import `src/raw/abi/` or `src/raw_libtorch` from application code |
 | Never use `nim check` in C mode for libtorch code |
 | Always run Python via `uv run` |
-| Always move tensors to CUDA with `.cuda()` and `kCUDA` for CUDA tests |
+| Always move tensors to CUDA with `.cuda()` and device constant `kCUDA` (CUDA device enum) for CUDA tests |
 | Build tasks come from `config.nims`. Run `nim <task>` from the repository root |
 
 ## Project
 
-The project is an AI inference library in Nim with a C++ backend that wraps libtorch.
+AI inference library in Nim with C++ backend wrapping libtorch.
 It provides tensor operations, safetensors loading, tokenizers, and transformer layers.
 
 Python is used only for test-vector generation.
@@ -128,7 +137,7 @@ type Tensor* = ref object
 ```
 
 This avoids Nim C++ FFI issues with value types in containers.
-The issues are copy-ctor, `=wasMoved`, and `{}` default init.
+Copy constructor, move-assignment, and default construction of C++ value types cause Nim FFI problems.
 
 Requirement: No C++ types leak past `tensors.nim` / `tensors_nn.nim`.
 Allowed types are `TorchTensor`, `CppVector`, `CppTuple`, `IntArrayRef`, `ArrayRef`, `CppString`.

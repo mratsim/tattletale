@@ -27,7 +27,7 @@ A measurement without the master comparison measures nothing.
 | Runs | 3 runs per tree, alternate the trees (branch, master, branch, master), report each tree's median |
 | Master checkout | measure master in the same batch, always, comparing a branch only against its own earlier commit can miss a regression that both commits share |
 | Shell timeout | one command runs one round of both kernels on both trees, a full 3-round sweep needs several commands to stay inside the 300 s cap |
-| Reference | on the M4 Max workstation, master compiles the SDPA bench in about 5.7 s. The GEMM bench is broken on master and branches alike (`tensor_selectors.nim:85` `[]=` type mismatch via `fillGemmInputs`, pre-existing) and its compile time is unmeasurable until fixed |
+| Reference | on the M4 Max workstation, master compiles the SDPA bench in about 5.7 s. The GEMM bench does not compile: an assignment via `fillGemmInputs` has a type mismatch and its compile time is unmeasurable until fixed |
 
 ### Emitted code size
 
@@ -41,7 +41,7 @@ nim ceramic_cgs runner=cgs_layout_compose dump=true
 | Runners | 11 programs under `workspace/ceramic/bench/codegen_size`: complement, make_layout_like, make_fragment_like, compose, coalesce, concat, divides, products, indexing, inverses, tensor_selectors |
 | Output | each run writes one `.msl` file per kernel into `workspace/ceramic/bench/codegen_size/dumps/cur_kernels`, the dumps are untracked files |
 | Comparison | run the runners in both trees and compare the dump sets, per kernel and in total, by line, word, and byte counts |
-| Known breakage | 5 of the 11 runners fail to compile identically on both sides: complement, make_layout_like, products, indexing, tensor_selectors (`crucibleCompileTarget` undeclared in `h_copy_dispatch.nim`), a pre-existing ceramic breakage unrelated to crucible changes, compare only the 26 kernels that compile |
+| Known breakage | 5 of the 11 runners do not compile on both sides: complement, make_layout_like, products, indexing, tensor_selectors, this is a ceramic breakage unrelated to crucible changes, compare only the 26 kernels that compile |
 | Delta rule | a size delta names the mechanism that produced it, a silent delta is not accepted |
 
 ## Emitted-output policy
@@ -173,7 +173,7 @@ Only engine/runtime tests use the public API (below).
 `src/codegen/ir/cirv2_build.nim`, run ONE registered pass through
 `PassRegistry`, and assert the IR delta:
 
-- the pass runs over the module through the registry, the test asserts
+- the pass runs over the module through the registry. The test asserts
   on the returned module or refusal string
 - a failing `doAssert` is a compile error naming the check
 - a clean compile is the pass signal (no `-r`, nothing executes at runtime)
@@ -198,7 +198,7 @@ Only engine/runtime tests use the public API (below).
 - line 1: the title, one line, it identifies the surface under test
 - then: `Test that <the single behavior the test asserts>`
 - a blank line, then the run command verbatim to the end
-- no mechanism narration, no journey, the linter rule
+- no mechanism narration, no journey. The linter rule
   `test-header-testthat` enforces the shape
 
 **One import for everything:** `import workspace/crucible` re-exports the public surface.
@@ -209,7 +209,7 @@ IR tests are the exception, they keep deep internal imports.
   `getArtifact`, `check`, `deviceName`
 - Launch: `launchKernel`, `launchDeviceFn`
 
-**All tests must call `engine.launchKernel()`**, the chevron form
+**All tests must call `engine.launchKernel()`**. The chevron form
 `engine.launchKernel<<(grid, blk)>>(...)` with no space around `<<`/`>>`,
 or `engine.launchDeviceFn`, not just `getArtifact()`/`ingest()`.
 A compile check is not enough, it can produce valid CUDA that computes wrong results.
@@ -411,11 +411,11 @@ The output appears during compilation.
 
 ### Stack trace navigation
 
-During macro execution (the common case for Crucible bugs), the crash is pure Nim,
+Macro execution is the common case for Crucible bugs. The crash is pure Nim,
 no C++ code involved.
 
 - The stack trace line numbers come from the Nim source as the compiler sees it.
-- If the reported line seems off, the file probably changed between compilations
+- If the reported line seems off. The file probably changed between compilations
   (edits shift lines).
 
 To keep traces precise:

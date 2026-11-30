@@ -93,9 +93,10 @@ workspace/ceramic/
 
 How a layout and tile flow into a kernel:
 
-1. **Describe a layout.** `make_layout((M, K), (1, M))` builds a `Layout[(M, K), (1, M)]` column-major (layout-left) strides.
+1. **Describe a layout.** `make_layout((M, K), (1, M))` builds a `Layout[(M, K), (1, M)]` column-major strides.
+Layout-left means the leftmost dimension has stride 1.
 Shapes and strides are statically typed.
-Integer leaves become `Int[N]`.
+Integer leaf elements are scalar entries of a shape or stride tuple. The compiler lowers them to `Int[N]`.
 Constant folding happens at compile time (`src/layout_constructors.nim`).
 
 2. **Transform it.** Layout algebra rewrites the description without touching data.

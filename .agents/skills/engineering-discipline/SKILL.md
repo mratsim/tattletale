@@ -36,8 +36,9 @@ metadata:
   Rewording does not save it.
   
 - No how-narration.
-  A comment that narrates the steps of the code below it dies.
-  The code is the narration.
+  A comment that paraphrases visible code or narrates obvious steps dies.
+  Narration of non-trivial control flow the code cannot show is content and belongs to the comment budget.
+  Examples include invisible ordering, state machine and sync path.
   
 - The mathematics survives.
   Math the code hides is content: sum identity `n*(n+1)/2`, sigmoid derivative `s*(1-s)` in a backward pass.

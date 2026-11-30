@@ -1,6 +1,6 @@
 # Tensorcery
 
-Tensor math with NumPy syntax in Nim with no C++/CUDA framework dependency.
+Tensor math with NumPy syntax in Nim.
 Kernels generated from Nim via Crucible specialize to dtype and tile configuration.
 Batched launches replay without recompilation.
 
@@ -8,15 +8,11 @@ The examples assume Nim 2.2, a Metal-capable macOS host, and a GPU.
 
 `item`, `allClose` and `eval` return host results.
 
-Tensorcery sits between application code and GPU code generation.
+Tensorcery provides tensor ops between application code and GPU code generation.
 
-* Chrysalis and Transformers call it with model math
-* Ceramic supplies the tile algebra beneath it
+* Ceramic provides the tile algebra beneath it
 * Crucible generates the GPU code it launches
-* Positron supplies portable kernel specs
-
-Model loading, tokenization, and sampling live in Transformers and Chrysalis.
-Tensorcery covers tensors, their ops, their views, and their evaluation.
+* Positron defines portable kernel specs
 
 ## Quick start
 
@@ -28,23 +24,17 @@ import workspace/crucible
 import workspace/ceramic
 import workspace/tensorcery
 
-let a = toTensor([1.0f32, 2.0, 3.0, 4.0], [2, 2], runMetal)
-let b = toTensor([5.0f32, 6.0, 7.0, 8.0], [2, 2], runMetal)
+let a = [1.0f32, 2.0, 3.0, 4.0].toTensor([2, 2], runMetal)
+let b = [5.0f32, 6.0, 7.0, 8.0].toTensor([2, 2], runMetal)
 let c = a.matmul(b)
-let want = toTensor([19.0f32, 22.0, 43.0, 50.0], [2, 2], runMetal)
-echo c.allClose(want)
+let expected = [19.0f32, 22.0, 43.0, 50.0].toTensor([2, 2], runMetal)
+echo c.allClose(expected)
 ```
 
 Compile and run from repository root
 
 ```
 nim c -r --hints:off --warnings:off --outdir:build/wip --nimcache:nimcache/wip <file>
-```
-
-Expected output
-
-```
-true
 ```
 
 Engine creation is implicit on first use.
