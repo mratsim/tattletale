@@ -225,11 +225,11 @@ It also enforces module-header-length, license-driveby, and license-banned.
 
 An advisory STE linter gives a mechanical first pass over the structural rules.
 
-Run `python3 scripts/ste-lint.py --json FILE`, or `--baseline N FILE` to tolerate N known findings.
+No advisory STE linter is vendored. Use `python3 tools/lint_md_nim_py.py FILE` for blocking checks.
 
 Passive voice and compound tenses are advisory and never fail a run.
 
-Modality is never flagged: `--selftest` asserts that "may have failed" passes clean.
+Modality is never flagged.
 
 Read the output instead of chasing zero.
 

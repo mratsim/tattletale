@@ -1,27 +1,55 @@
 # Ceramic
 
-Ceramic provides layout algebra and tensor primitives in Nim for CPU and GPU execution.
+Ceramic is the layout-algebra and tensor layer for Nim developers who need hardware-agnostic data layouts.
 
-Ceramic exports Layout[Shape, Stride] and Int[N] types, layout construction, transformations, algebra, indexing, tensor types and kernels.
+The examples assume Nim 2.2 and familiarity with compile-time tuples.
 
-GPU code generation is performed by Crucible.
+Ceramic describes memory layout with compile-time `Layout[Shape, Stride]` and `Int[N]`.
+
+It provides CPU and GPU kernels that read and write those layouts.
+
+It sits between Crucible code generation and higher-level inference code.
+
+Ceramic defines layouts and tensors.
+
+Crucible lowers kernels to CUDA/OpenCL/Vulkan/WebGPU.
+
+Ceramic does not implement device scheduling or model graphs.
 
 Public entry point is ceramic.nim.
+
+## Quick start
+
+Save the snippet as a file and compile it from the repository root.
+
+```nim
+import workspace/ceramic
+let l = make_layout((4, 8), (1, 4))
+echo l
+```
+
+Compile and run
+
+```
+nim c -d:release --path:. -r example.nim
+```
+
+The program prints the layout.
 
 ## Capabilities
 
 ### Layout algebra
 
 Core types
-- Layout[Shape, Stride] and Int[N] in src/layouts_datatypes.nim and src/int_tuples.nim
+- Layout[Shape, Stride] and Int[N] in src/layout_algebra/layouts_datatypes.nim and src/int_tuples.nim
 
 Layout construction
-- make_layout, col_major_strides, compact_order, LayoutCT in src/layout_constructors.nim
+- make_layout, col_major_strides, compact_order, LayoutCT in src/layout_algebra/layout_constructors.nim
 
 Transformations and selectors
 - mode, isCompact, filter_zeros, padRight, padLeft,
   mapLeavesWith, upcast, downcast, zipModes, groupModes,
-  takeModes, selectModes, replaceMode in src/layouts.nim
+  takeModes, selectModes, replaceMode in src/layout_algebra/layouts.nim
 
 Algebra
 - coalesce, complement, compose, logical_divide, zipped_divide,
@@ -29,13 +57,13 @@ Algebra
   tile_to_shape in src/layout_algebra.nim
 
 Indexing
-- crd2idx, idx2crd, slice, dice, X/Y markers in src/layout_indexing.nim and src/layout_indexing_gpu.nim
+- crd2idx, idx2crd, slice, dice, X/Y markers in src/layout_algebra/layout_indexing.nim and src/layout_algebra/layout_indexing_gpu.nim
 
 Tests
-- tests/test_layout_algebra.nim
-- tests/test_layout_operators.nim
-- tests/test_layout_indexing.nim
-- tests/test_int_tuples.nim
+- tests/layout_algebra/t_layout_algebra.nim
+- tests/layout/t_layout_operators.nim
+- tests/layout/t_layout_indexing.nim
+- tests/int_tuples/t_int_tuples.nim
 
 ### CPU and GPU kernels
 
@@ -114,7 +142,7 @@ Run a single test
 ```
 nim cpp -r --verbosity:0 --hints:off --warnings:off \
   --outdir:build/tests --nimcache:nimcache/tests \
-  workspace/ceramic/tests/test_layout_algebra.nim
+  workspace/ceramic/tests/layout_algebra/t_layout_algebra.nim
 ```
 
 CPU GEMM benchmark

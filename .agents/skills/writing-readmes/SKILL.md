@@ -53,11 +53,12 @@ Boundaries are positive: state what the package covers, then state what it leave
 ## First run
 
 The first runnable example must be the shortest complete program that compiles and produces observable output.
-Show the exact commands to compile and run. Show the expected output.
+Show the exact commands to compile and run.
 
 Verify the example by compilation before writing it.
 State the build command verbatim. Keep the example free of private names.
 Use only public API symbols the reader can import.
+The example must import the package and call at least one public API.
 
 Progressive disclosure order: why, what, first run, concepts, reference, where next.
 

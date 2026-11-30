@@ -97,7 +97,7 @@ How a layout and tile flow into a kernel:
 Layout-left means the leftmost dimension has stride 1.
 Shapes and strides are statically typed.
 Integer leaf elements are scalar entries of a shape or stride tuple. The compiler lowers them to `Int[N]`.
-Constant folding happens at compile time (`src/layout_constructors.nim`).
+Constant folding happens at compile time (`src/layout_algebra/layout_constructors.nim`).
 
 2. **Transform it.** Layout algebra rewrites the description without touching data.
 For example `logical_divide(layout, tiler)` splits a layout into (tile, rest) dimensions.
@@ -105,7 +105,7 @@ The formula is `compose(layout, Layout(tiler, complement(tiler, shape(coalesce(l
 `coalesce` merges contiguous dimensions and `compose` layers two layouts so `R(i) = A(B(i))`.
 
 3. **Bind memory.** `make_view(ptr, layout)` or `make_view(data, shape, stride)`
-produces a non-owning `TensorView` (`src/tensor_datatypes.nim`).
+produces a non-owning `TensorView` (`src/tensors/tensor_datatypes.nim`).
 An owning `Tensor` is a stack `array[cosize, T]` with no heap.
 
 4. **Slice into tiles.** `local_tile(mA, cta_tiler, cta_coord, proj)` and `local_partition(tv, thread_layout, idx)`
@@ -177,7 +177,7 @@ gmem A (32, kView), B (16, kView)
 
 ## Extension points
 
-- **New layout transform.** Add to `src/layouts.nim` or `src/layout_algebra.nim`.
+- **New layout transform.** Add to `src/layout_algebra/layouts.nim` or `src/layout_algebra.nim`.
   Use `LayoutCT`, `getTypeInst`, `mapLeavesWith` for compile-time folding.
 - **New kernel.** Add `kernel_<op>_cpu.nim` and `kernel_<op>_gpu.nim`.
   Re-export both from `ceramic.nim`. See naming in `AGENTS.md`.
@@ -195,4 +195,4 @@ gmem A (32, kView), B (16, kView)
 - [README.md](README.md): pitch, capability proof, status, build/run.
 - [AGENTS.md](AGENTS.md): code conventions for this project.
 - [Crucible](../crucible/AGENTS.md): the GPU codegen backend.
-- [tattletale README](../README.md): repository context.
+- [tattletale README](../../README.md): repository context.

@@ -135,7 +135,7 @@ reporting error, not a cleanup.
 | Input | Wrong cleanup | House style |
 |---|---|---|
 | "the request may have failed" (no evidence of the failure) | "the request failed" | "the request may have failed" |
-| "it is important to note that this may potentially help to improve throughput" | (kept, padded) | "this improves throughput" |
+| "it is important to note that this may potentially help to improve throughput" | (kept, padded) | "this may improve throughput" |
 | "the kernel is believed to be correct" | "the kernel is correct" | "the kernel matches the reference on the recorded fixtures" |
 | "this should generally avoid reallocation" | "this avoids reallocation" | "this avoids reallocation on the prefill path, per the allocation counter" |
 

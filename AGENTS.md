@@ -18,7 +18,7 @@ AI coding tool guidelines for the Tattletale repository.
 | Read the AGENTS.md of the directory before you edit it |
 | Read `.agents/skills/engineering-discipline/SKILL.md` before any edit |
 | Read `.agents/skills/writing-docs/SKILL.md` for doc comments |
-| Never use `std/unittest`. Use `runCppTest` from `libtorch_testutils` |
+| Never use `std/unittest` in tests that import libtorch. Use `runCppTest` from `libtorch_testutils` |
 | Never import `TorchTensor`, `CppVector`, `CppTuple`, `IntArrayRef`, `ArrayRef`, `CppString` past `tensors.nim` / `tensors_nn.nim` |
 | Never import `src/raw/abi/` or `src/raw_libtorch` from application code |
 | Never use `nim check` in C mode for libtorch code |
@@ -51,7 +51,7 @@ nim install_deps_dev      # dev: zip (vendor libtorch), chronos (download test t
 
 All test tasks come from `config.nims`. Run `nim <task>` from this directory.
 Each task scans a `tests/` directory recursively for files named `test_*` or `t_*`.
-It compiles them with `nim c` (C backend) into `build/tests/<file>`.
+It compiles them with `nim c` or `nim cpp` per `config.nims` into `build/tests/<file>`.
 Everything else (`manual_` fixtures, helpers) is skipped.
 
 ```bash
@@ -68,8 +68,8 @@ nim test_crucible_vulkan_via_hlsl
 nim test_crucible_webgpu
 ```
 
-GPU backed tasks require a CUDA GPU with compute capability ≥ 12.0 (`sm_120`).
-They fail loudly (`quit(1)`) without one.
+GPU backed tests require a CUDA GPU with compute capability ≥ 12.0 (`sm_120`).
+The test binary fails without one.
 
 Single file:
 
@@ -257,7 +257,7 @@ when isMainModule:
   runTests()
 ```
 
-**NEVER `std/unittest`.** It cannot catch C++ exceptions.
+**NEVER `std/unittest` in libtorch-importing tests.** It cannot catch C++ exceptions.
 Happy-path-only tests still need `runCppTest` for error coverage.
 
 ### runCppTest API (libtorch_testutils.nim)
@@ -429,7 +429,7 @@ Part 2:
 * Shadowing `result` special variable
 * `nim check` instead of `nim cpp` → false C++ exception warnings
 * System `python` invoked where the task needs `uv run`
-* Never `std/unittest`, use `runCppTest` (`libtorch_testutils`)
+* Never `std/unittest` in libtorch tests, use `runCppTest` (`libtorch_testutils`)
 
 Part 3:
 

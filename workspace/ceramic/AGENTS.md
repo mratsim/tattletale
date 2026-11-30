@@ -9,9 +9,9 @@ nim test_ceramic          # all tests in workspace/ceramic/tests
 ```
 
 Mechanics:
-- Task scans `tests/` for `test_*` or `t_*` files and compiles each with `nim c` via `testerCmd` into `build/tests/<file>`.
+- Task scans int_tuples, kernels/copy_fill, layout, layout_algebra, tensor for test_* or t_* files and compiles with nim c via testerCmd.
 - A new `test_*.nim` is picked up automatically. No registration is needed.
-- `tests/gpu/` is not included. Run those directly with `nim cpp -r tests/gpu/test_*.nim`.
+- `tests/gpu/` is not included. Run those directly with `nim cpp -r workspace/ceramic/tests/gpu/t_*.nim`.
 - Task aborts at the first failure.
 
 ## Test structure

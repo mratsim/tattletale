@@ -150,7 +150,7 @@ Each `workspace/<name>/` directory has a `<name>.nim` entry file that re-exports
 
 Tattletale uses Lean4 to formalize its stateful data structures.
 
-* [`workspace/data_structures/src/wavl_tree.lean`](workspace/data_structures/src/wavl_tree.lean) - intrusive WAVL tree formalization.
+* [`workspace/data_structures/src/wavl_trees.lean`](workspace/data_structures/src/wavl_trees.lean) - intrusive WAVL tree formalization.
 * [`workspace/transformers/src/stateful/kvcache.lean`](workspace/transformers/src/stateful/kvcache.lean) - KV cache formalization.
 
 Both are symlinked from [`formalities/`](formalities/).
