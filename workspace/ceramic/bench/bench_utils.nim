@@ -1,7 +1,7 @@
 ## Shared benchmark utilities for tattletale/ceramic CPU benchmarks.
 
 import std/[math, strformat, strutils, typetraits]
-import workspace/ceramic/src/macros/static_for
+import workspace/macroutils
 import workspace/ceramic/src/int_tuples
 
 # ═══════════════════════════════════════════════════════════════════════════

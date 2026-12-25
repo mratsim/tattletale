@@ -6,7 +6,7 @@
 ## at your option. This file may not be copied, modified, or distributed except according to those terms.
 
 import std/[macros, typetraits]
-import workspace/ceramic/src/macros/static_for
+import workspace/macroutils
 import workspace/ceramic/src/int_tuples
 import ./layouts
 import ./layouts_unsanctioned_helpers

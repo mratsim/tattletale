@@ -10,7 +10,7 @@
 import std/[macros, typetraits]
 import workspace/crucible
 import workspace/ceramic
-import workspace/ceramic/src/macros/static_for
+import workspace/macroutils
 import workspace/math
 import workspace/iface
 import workspace/design_by_contract

@@ -19,8 +19,7 @@
 
 import std/macros, std/typetraits
 import workspace/math
-import workspace/ceramic/src/macros/static_for
-
+import workspace/macroutils
 export math.ceil_div, math.round_multiple_up, math.round_multiple_down, math.sign
 
 # ═══════════════════════════════════════════════════════════════════════

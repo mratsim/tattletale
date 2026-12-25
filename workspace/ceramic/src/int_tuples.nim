@@ -15,11 +15,12 @@ import workspace/ceramic/src/int_tuples/int_tuples_transforms
 import workspace/ceramic/src/int_tuples/int_tuples_zips
 import workspace/ceramic/src/int_tuples/int_tuples_streams
 import workspace/ceramic/src/int_tuples/int_tuples_unsanctioned_helpers
-import workspace/ceramic/src/macros/eval_once_as as eval_once
+import workspace/macroutils/src/eval_once_as as eval_once
+import workspace/ceramic/src/int_tuples/eval_once_as_int as eval_once_int
 
 export ism
 export int_tuples_compiletime
-export eval_once
+export eval_once, eval_once_int
 export int_tuples_folds
 export int_tuples_maps
 export int_tuples_transforms

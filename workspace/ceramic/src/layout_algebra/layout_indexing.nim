@@ -19,8 +19,7 @@ import ./layouts
 import ./layouts_unsanctioned_helpers
 import ./ism_coord_strides
 import ./layout_compiletime
-import workspace/ceramic/src/macros/varargs_to_par
-
+import workspace/macroutils
 export layout_indexing_cpu
 export layout_indexing_gpu
 export layout_indexing_slicedice

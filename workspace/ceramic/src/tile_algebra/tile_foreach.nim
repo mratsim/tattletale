@@ -7,7 +7,7 @@
 
 import std/[macros, algorithm]
 import workspace/ceramic/src/int_tuples
-import workspace/ceramic/src/macros/replace_nodes
+import workspace/macroutils
 import workspace/ceramic/src/tensors
 import ./tiles
 
