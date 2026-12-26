@@ -168,8 +168,10 @@ proc gemm_smem*[TAcc, TA, TB, BM, BN, BK, WM, WN, S](
         var rD: tile(TAcc, cLayout)
         rD.fillWith(zero(TAcc))
       fetch:
-        aStage.copy(slot, A, (m, k))
-        bStage.copy(slot, B, (n, k))
+        aStage.copy(slot, A, (m, k),
+          (when WM * WN <= 8: WM * WN * getLaneWidth() else: 0))
+        bStage.copy(slot, B, (n, k),
+          (when WM * WN <= 8: WM * WN * getLaneWidth() else: 0))
       loop:
         let aSlot = aStage(slot, _, _)
         let bSlot = bStage(slot, _, _)

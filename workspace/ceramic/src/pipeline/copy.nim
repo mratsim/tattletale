@@ -17,6 +17,7 @@
 
 import std/[macros, strutils]
 import workspace/crucible
+import workspace/macroutils
 import workspace/ceramic/src/int_tuples
 import workspace/ceramic/src/layout_algebra
 import workspace/ceramic/src/layout_algebra/layouts
@@ -244,7 +245,8 @@ macro validateStageCount(dst: typed, stages: static int): untyped =
 proc stagedCopyImpl[T, LD, LS](
     dstSlot: TensorView[T, LD], src: TensorView[T, LS], crd: (int, int),
     tileM, tileK, rowStride, slotStride, srcRank: static int,
-    swizzled: static bool, rowGroup, swRowInner, swRowOuter, swColStride: static int) =
+    swizzled: static bool, rowGroup, swRowInner, swRowOuter, swColStride,
+    threadsHint: static int) =
   const
     elemBytes = sizeof(T)
     chunkElems = 16 div elemBytes
@@ -266,7 +268,9 @@ proc stagedCopyImpl[T, LD, LS](
         "copy: swizzled row stride must be a power of two"
   let
     tid = getLocalThreadID()
-    copyThreads = when crucibleCompileTarget == ctCuda:
+    copyThreads = when threadsHint > 0:
+        threadsHint
+      elif crucibleCompileTarget == ctCuda:
         threads_per_threadgroup.x * threads_per_threadgroup.y * threads_per_threadgroup.z
       else:
         when crucibleCompileTarget in {ctNone, ctCpu}:
@@ -319,14 +323,28 @@ proc stagedCopyImpl[T, LD, LS](
     else:
       false
   if srcFast:
-    for c in countup(tid, totalChunks - 1, copyThreads):
+    when threadsHint > 0 and threadsHint mod chunksPerRow == 0 and
+        totalChunks mod threadsHint == 0:
       let
-        kc = c mod chunksPerRow
-        rc = c div chunksPerRow
+        kc = tid mod chunksPerRow
+        rcBase = tid div chunksPerRow
         kLocal = kc * chunkElems
-        elemOff = dstElemOff(rc, kLocal)
-        srcOff = srcStartFlat + rc * srcRowStride + kLocal
-      emitChunk(dstChunkPtr(elemOff), cast[ptr UncheckedArray[T]](addr src.data[src.offset + srcOff]), true)
+        rowStep = threadsHint div chunksPerRow
+      staticFor chunkIdx, 0, totalChunks div threadsHint:
+        let rc = rcBase + chunkIdx * rowStep
+        let elemOff = dstElemOff(rc, kLocal)
+        let srcOff = srcStartFlat + rc * srcRowStride + kLocal
+        emitChunk(dstChunkPtr(elemOff),
+          cast[ptr UncheckedArray[T]](addr src.data[src.offset + srcOff]), true)
+    else:
+      for c in countup(tid, totalChunks - 1, copyThreads):
+        let
+          kc = c mod chunksPerRow
+          rc = c div chunksPerRow
+          kLocal = kc * chunkElems
+          elemOff = dstElemOff(rc, kLocal)
+          srcOff = srcStartFlat + rc * srcRowStride + kLocal
+        emitChunk(dstChunkPtr(elemOff), cast[ptr UncheckedArray[T]](addr src.data[src.offset + srcOff]), true)
   else:
     for c in countup(tid, totalChunks - 1, copyThreads):
       let
@@ -356,7 +374,7 @@ proc stagedCopyImpl[T, LD, LS](
         for j in kIn ..< chunkElems:
           dstPtr[j] = zero(T)
 
-macro copy*(dst: typed, slot: untyped, src: typed, tileCrd: untyped): untyped =
+macro copy*(dst: typed, slot: untyped, src: typed, tileCrd: untyped, threadsHint: static int = 0): untyped =
   ## Copies the `(TM, TK)` source tile at `tileCrd = (m, k)` into slot `slot`
   ## of a staged destination.
   ##
@@ -392,6 +410,7 @@ macro copy*(dst: typed, slot: untyped, src: typed, tileCrd: untyped): untyped =
   let swRowInner = newLit(g.swRowInner)
   let swRowOuter = newLit(g.swRowOuter)
   let swColStride = newLit(g.swColStride)
+  let threadsHintLit = newLit(threadsHint)
   result = quote do:
     block:
       when declared(pipelineHeaderStages):
@@ -401,4 +420,4 @@ macro copy*(dst: typed, slot: untyped, src: typed, tileCrd: untyped): untyped =
       let dstSlot = `dst`(slotVal, _, _)
       let srcView = `src`
       `implSym`(dstSlot, srcView, crdVal, `tileM`, `tileK`, `rowStride`, `slotStride`, `srcRank`,
-        `swizzled`, `rowGroup`, `swRowInner`, `swRowOuter`, `swColStride`)
+        `swizzled`, `rowGroup`, `swRowInner`, `swRowOuter`, `swColStride`, `threadsHintLit`)
