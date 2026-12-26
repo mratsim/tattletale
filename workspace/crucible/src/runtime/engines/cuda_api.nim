@@ -6,8 +6,11 @@
 # at your option. This file may not be copied, modified, or distributed except according to those terms.
 {.experimental: "codeReordering".}
 
+import std/os
 import workspace/crucible/src/abis/c_abi
 import workspace/crucible/src/abis/nvidia_abi
+import workspace/crucible/src/abis/nvidia_paths
+import workspace/crucible/src/runtime/backends/runtime_utils
 
 import workspace/crucible/src/crucible_codegen
 import workspace/crucible/src/runtime/backends/cuda_runtime
@@ -179,6 +182,12 @@ proc compile(nvrtc: var NVRTC, compute_capability = cudaGetComputeCapability()) 
     cstring arch,
     cstring "-default-device",           # namespace-scope vars default to __device__
   ]
+  # Half-precision headers ship with the CUDA toolkit:
+  # cuda_fp16.h, cuda_bf16.h, cuda_fp8.h. NVRTC resolves #includes
+  # against the include paths passed here, its builtin headers cover
+  # only the C++ standard library
+  when CudaHome.len > 0:
+    options.add cstring("--include-path=" & CudaHome / "include")
   let numberOfOptions = cint options.len
   let compileResult =  nvrtcCompileProgram(nvrtc.prog, numberOfOptions,
                                            cast[cstringArray](addr options[0]))
