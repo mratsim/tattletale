@@ -62,7 +62,7 @@ template launchSmem*(engine, dDev, aDev, bDev, M, N, K, iters: untyped) =
         dDev, aDev, bDev, M, N, iters, WideThreads)
   elif ceil_div(M, 32) * ceil_div(N, 32) < TargetSmCount:
     launchOne(engine,
-      blockMma(float32, bfloat16, bfloat16, TinyTileM, TinyTileN, TinyTileK, TinyWM, TinyWN, 4),
+      blockMma(float32, bfloat16, bfloat16, TinyTileM, TinyTileN, TinyTileK, TinyWM, TinyWN, 2),
       dDev, aDev, bDev, M, N, iters, TinyThreads)
   else:
     launchOne(engine,
