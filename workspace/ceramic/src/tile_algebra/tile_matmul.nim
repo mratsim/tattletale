@@ -7,6 +7,7 @@
 
 import workspace/crucible
 import workspace/ceramic/src/layout_algebra
+import workspace/ceramic/src/integer_semi_modules
 import workspace/ceramic/src/hardware/h_mma_configgen
 import workspace/ceramic/src/hardware/h_mma_registry
 import workspace/ceramic/src/hardware/h_mma_properties
@@ -206,3 +207,23 @@ template getThreadValueMap*(mma: static BlockMma, op: static MmaOperand): untype
                  (when op == opC: warpN else: stepK))
   toThreadValueMap(compose(make_identity_layout(tileShape), threadMap),
                    tileShape)
+
+# ═══════════════════════════════════════════════════════════════════════
+#  Block tile class selection
+# ═══════════════════════════════════════════════════════════════════════
+
+type BlockTileClass* = enum
+  btcCompact
+  btcWide
+
+proc selectBlockTileClass*(M, N, smCount: int): BlockTileClass =
+  ## Choose a block tile class from the output grid's device coverage.
+  ##
+  ## Returns:
+  ##   - `btcWide` when the 128x128 output grid covers at least `smCount` blocks
+  ##   - `btcCompact` otherwise, keeping 64x64 parallelism on small grids
+  let wideBlocks = M.ceil_div(128) * N.ceil_div(128)
+  if wideBlocks >= smCount:
+    btcWide
+  else:
+    btcCompact

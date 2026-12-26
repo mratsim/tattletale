@@ -6,11 +6,15 @@ import workspace/ceramic/src/kernels/k_tile_gemm_smem
 export int_tuples, layout_algebra, tensors, tile_algebra, ceramic_testutils
 
 const
-  ## Exported block tile config: 64x64 block, 4x4 warp grid, 64 K tile, 2 stages
-  TileM* = 64
-  TileN* = 64
-  TileK* = 64
+  ## Tile sizes selected per output-grid regime.
+  CompactTileM* = 64
+  CompactTileN* = 64
+  CompactTileK* = 64
+  WideTileM* = 128
+  WideTileN* = 128
+  WideTileK* = 64
   BlockThreads* = 512
+  TargetSmCount* = 188
 
 proc fillInputs*[TVa, TVb](aTV: TVa, bTV: TVb, M, N, K: int) =
   for m in 0 ..< M:
@@ -24,9 +28,17 @@ proc smemGemmLoop*(mma: static BlockMma, D, A, B: distinct TensorView, iters: in
   for _ in 0 ..< iters:
     matmul_smem(mma, D, A, B)
 
-template launchSmem*(engine, dDev, aDev, bDev, M, N, K, iters: untyped) =
-  engine.launchDeviceFn smemGemmLoop(
-      blockMma(float32, bfloat16, bfloat16, TileM, TileN, TileK, 4, 4, 2),
-      dDev, aDev, bDev, iters) do:
-    grid = (ceil_div(M, TileM), ceil_div(N, TileN))
+template launchOne(engine, mma, dDev, aDev, bDev, M, N, iters: untyped) =
+  engine.launchDeviceFn smemGemmLoop(mma, dDev, aDev, bDev, iters) do:
+    grid = (ceil_div(M, mma.BM), ceil_div(N, mma.BN))
     blk = (BlockThreads, 1)
+
+template launchSmem*(engine, dDev, aDev, bDev, M, N, K, iters: untyped) =
+  if selectBlockTileClass(M, N, TargetSmCount) == btcWide:
+    launchOne(engine,
+      blockMma(float32, bfloat16, bfloat16, WideTileM, WideTileN, WideTileK, 4, 4, 2),
+      dDev, aDev, bDev, M, N, iters)
+  else:
+    launchOne(engine,
+      blockMma(float32, bfloat16, bfloat16, CompactTileM, CompactTileN, CompactTileK, 4, 4, 2),
+      dDev, aDev, bDev, M, N, iters)
