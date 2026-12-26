@@ -31,10 +31,10 @@ const
   WideWM* = 4
   WideWN* = 2
   WideThreads* = WideWM * WideWN * 32
-  LargeTileM* = 128
+  LargeTileM* = 256
   LargeTileN* = 128
   LargeTileK* = 64
-  LargeWM* = 2
+  LargeWM* = 4
   LargeWN* = 2
   LargeThreads* = LargeWM * LargeWN * 32
   TargetSmCount* = 188
@@ -58,7 +58,10 @@ template launchOne(engine, mma, dDev, aDev, bDev, M, N, iters: untyped, threads:
 
 template launchSmem*(engine, dDev, aDev, bDev, M, N, K, iters: untyped) =
   if selectBlockTileClass(M, N, TargetSmCount) == btcWide:
-    if ceil_div(M, LargeTileM) * ceil_div(N, LargeTileN) >= 4 * TargetSmCount:
+    let largeBlocks = ceil_div(M, LargeTileM) * ceil_div(N, LargeTileN)
+    let largePasses = largeBlocks >= TargetSmCount and
+      largeBlocks * 10 >= 9 * ((largeBlocks + TargetSmCount - 1) div TargetSmCount) * TargetSmCount
+    if largePasses:
       launchOne(engine,
         blockMma(float32, bfloat16, bfloat16, LargeTileM, LargeTileN, LargeTileK, LargeWM, LargeWN, 2),
         dDev, aDev, bDev, M, N, iters, LargeThreads)
