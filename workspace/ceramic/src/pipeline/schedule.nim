@@ -112,7 +112,6 @@ macro pipelined*(slot: untyped, range: untyped, stages: static int, body: untype
       `fill`
       `steady`
       `drains`
-      `barrierSym`()
 
   result = quote do:
     block:
