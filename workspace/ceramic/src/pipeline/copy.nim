@@ -25,26 +25,36 @@ import workspace/ceramic/src/tile_algebra/tiles
 import workspace/ceramic/src/kernels/k_layout_copy_gpu
 import ./sections
 
-template stageWordCount*(T: typedesc, S, TM, TK: static int): int =
+template stageWordCount*(T: typedesc, S, TM, TK: static int, pad: static int = 0): int =
   ## Words for a staged ring plus alignment slack
-  S * TM * TK * sizeof(T) div 4 + 8
+  S * TM * (TK + pad) * sizeof(T) div 4 + 8
 
-template stageView*(T: typedesc, S, TM, TK: static int, words: ptr uint32 or ptr UncheckedArray[uint32]): untyped =
+template stageView*(T: typedesc, S, TM, TK: static int, words: ptr uint32 or ptr UncheckedArray[uint32], pad: static int = 0): untyped =
   ## Staged tensor view over word-backed `{.smem.}` storage.
   ##
   ## Args:
   ##   - T: element type of the staged tensor
   ##   - S, TM, TK: stage count, tile M-axis size and tile K size
   ##   - words: base address of a `{.smem.}` uint32 array holding at least
-  ##     `stageWordCount(T, S, TM, TK)` words
+  ##     `stageWordCount(T, S, TM, TK, pad)` words
+  ##   - pad: elements of stage-line padding, keeping every line start
+  ##     on the 16-byte copy and register-load alignment
   ##
   ## Aligns the array base to 16 bytes. Returns a `TensorView` whose offset
-  ## is 0 and stride is `(TM * TK, TK, 1)`. Slot selection uses
-  ## `aStage(slot, _, _)`.
+  ## is 0 and shape is `(S, TM, TK)` with stride `(TM * (TK + pad), TK + pad, 1)`.
+  ## Slot selection uses `aStage(slot, _, _)`.
   block:
-    const layout = make_layout(
-      (Int[S](), int(TM), int(TK)),
-      (Int[TM * TK](), Int[TK](), Int[1]()))
+    const
+      rowStride = TK + pad
+      layout = make_layout(
+        (Int[S](), Int[TM](), Int[TK]()),
+        (Int[TM * rowStride](), Int[rowStride](), Int[1]()))
+    static:
+      doAssert rowStride > 0, "stageView: padded row stride must be positive"
+      doAssert (rowStride * sizeof(T)) mod 16 == 0,
+        "stageView: padded row stride must keep 16-byte copy alignment"
+      doAssert (TM * rowStride * sizeof(T)) mod 16 == 0,
+        "stageView: slot stride must keep 16-byte copy alignment"
     let alignedWords =
       cast[ptr UncheckedArray[uint32]]((cast[uint64](words) + 15'u64) and not 15'u64)
     TensorView[T, typeof(layout)](
@@ -158,7 +168,13 @@ proc stagedCopyImpl[T, LD, LS](
       "copy: staged slot stride is not 16-byte aligned"
   let
     tid = getLocalThreadID()
-    laneWidth = when crucibleCompileTarget in {ctNone, ctCpu}: 32 else: getLaneWidth()
+    copyThreads = when crucibleCompileTarget == ctCuda:
+        threads_per_threadgroup.x * threads_per_threadgroup.y * threads_per_threadgroup.z
+      else:
+        when crucibleCompileTarget in {ctNone, ctCpu}:
+          32
+        else:
+          getLaneWidth()
     rowOrigin = crd[0] * tileM
     kOrigin = crd[1] * tileK
     dstBase = addr dstSlot.data[dstSlot.offset]
@@ -179,7 +195,7 @@ proc stagedCopyImpl[T, LD, LS](
     let srcChunk = make_view(cast[ptr UncheckedArray[uint32]](srcPtr), make_layout((4,)))
     pred.data[0] = predicate
     copyFromIfAsync(dstChunk, srcChunk, pred)
-  for c in countup(tid, totalChunks - 1, laneWidth):
+  for c in countup(tid, totalChunks - 1, copyThreads):
     let
       kc = c mod chunksPerRow
       rc = c div chunksPerRow

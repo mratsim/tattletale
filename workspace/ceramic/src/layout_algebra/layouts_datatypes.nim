@@ -66,11 +66,15 @@ func destructureLayout*(resultStmt: var NimNode, layoutAst: NimNode): tuple[shap
   ##   - layoutAst semantically type-checks as a Layout, unless it is an unexpanded make_layout(shape, stride) call
   var inner = layoutAst
   while inner.kind in {nnkStmtList, nnkStmtListExpr, nnkBlockExpr}:
-    # Save statements into the result as they may introduce intermediate values
-    let body = if inner.kind == nnkBlockExpr: inner[1] else: inner
-    for i in 0 ..< body.len - 1:
-      resultStmt.add body[i]
-    inner = body[^1]
+    # A block expression body contains a statement list or a result expression.
+    # Earlier statement-list children are saved, Empty markers need no output.
+    if inner.kind == nnkBlockExpr:
+      inner = inner[1]
+      continue
+    for i in 0 ..< inner.len - 1:
+      if inner[i].kind != nnkEmpty:
+        resultStmt.add inner[i]
+    inner = inner[^1]
   if inner.kind == nnkCall and inner[0].eqIdent("make_layout") and inner.len == 3:
     result.shape = inner[1]
     result.strides = inner[2]

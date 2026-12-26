@@ -103,3 +103,96 @@ proc matmul_smem*[TAcc, TA, TB, MT, NT, KT](mma: static TiledMma[TAcc, TA, TB, M
   ## D = A·B, same staging and launch mapping as `gemm_smem` with
   ## alpha = 1 and beta = 0.
   gemm_smem(mma, D, 1.0'f32, A, B, 0.0'f32, D)
+
+proc gemm_smem*[TAcc, TA, TB, BM, BN, BK, WM, WN, S](
+    mma: static BlockMma[TAcc, TA, TB, BM, BN, BK, WM, WN, S],
+    D: distinct TensorView, alpha: float32,
+    A, B: distinct TensorView, beta: float32, C: distinct TensorView) =
+  ## D = alpha·A·Bᵀ + beta·C over a (BM, BN) block tile staged in S shared-memory slots.
+  ##
+  ## Args:
+  ##   - mma: block schedule with a WM x WN warp grid, atom-k-step reduction and S stages
+  ##   - D: destination
+  ##   - alpha, beta: epilogue scales with beta = 0 skipping the C read
+  ##   - A, B, C: operand views of (M, K), (N, K) and (M, N)
+  ##
+  ## Flow:
+  ##   tileCrd → fetch → stage slot → warp partition → fragment load → mma → epilogue
+  ##
+  ## Precondition:
+  ##   - block threads == WM * WN * getLaneWidth()
+  ##   - D.T float32 stores the fp32 accumulator
+  ##   - D.T float16 and bfloat16 convert the fp32 accumulator round-to-nearest
+  ##   - M, N and K outside the tensor bounds zero-fill the staged tiles
+  const
+    stepK = mma.atom.getK()
+    warpM = BM div WM
+    warpN = BN div WN
+    kSteps = BK div stepK
+    padA = 16 div sizeof(TA)
+    padB = 16 div sizeof(TB)
+    tvmA = mma.getThreadValueMap(opA)
+    tvmB = mma.getThreadValueMap(opB)
+    tvmC = mma.getThreadValueMap(opC)
+    cLayout = mma.getMmaLayout(opC)
+    aLayout = mma.getMmaLayout(opA)
+    bLayout = mma.getMmaLayout(opB)
+    aWordCount = stageWordCount(TA, S, BM, BK, padA)
+    bWordCount = stageWordCount(TB, S, BN, BK, padB)
+
+  var
+    aWords {.smem.}: array[aWordCount, uint32]
+    bWords {.smem.}: array[bWordCount, uint32]
+
+  let
+    aStage = stageView(TA, S, BM, BK, addr aWords[0], padA)
+    bStage = stageView(TB, S, BN, BK, addr bWords[0], padB)
+    thrID = getLocalThreadID()
+    laneID = thrID mod getLaneWidth()
+    (wr, wc) = warpCoord(mma, thrID)
+    cGeom = D.tileWith((BM, BN))
+    aGeom = A.tileWith((BM, BK))
+    cGrid = cGeom.getTileGrid()
+    (_, kTiles) = aGeom.getTileGrid()
+    gridStride = getGridSize()
+
+  let cSize = cGrid.size()
+  for tileID in countup(cGrid.getLocalTileID(), cSize - 1, gridStride):
+    let (m, n) = idx2crd(cGrid, tileID)
+    pipelined(slot, k in 0 ..< kTiles, stages = S):
+      prologue:
+        var rD: tile(TAcc, cLayout)
+        rD.fillWith(zero(TAcc))
+      fetch:
+        aStage.copy(slot, A, (m, k))
+        bStage.copy(slot, B, (n, k))
+      loop:
+        var rA: tile(TA, aLayout)
+        var rB: tile(TB, bLayout)
+        for kStep in 0 ..< kSteps:
+          rA.load(aStage(slot, _, _), tvmA, laneID, (wr, kStep))
+          rB.load(bStage(slot, _, _), tvmB, laneID, (wc, kStep))
+          mma.atom.gemm_tile(rD, rA, rB, rD)
+      epilogue:
+        if alpha != 1.0'f32:
+          for i in 0 ..< cLayout.size():
+            rD[i] = alpha * rD[i]
+        let dTile = warpTileCoord(mma, m, n, thrID)
+        if beta != 0.0'f32:
+          let rC = tile(C.T, cLayout).load(C, tvmC, laneID, dTile)
+          for i in 0 ..< cLayout.size():
+            rD[i] += beta * to(rC[i], float32)
+        when D.T is float32:
+          D.store(rD, tvmC, laneID, dTile)
+        elif D.T is float16 or D.T is bfloat16:
+          let rOut = rD.downcast(D.T)
+          D.store(rOut, tvmC, laneID, dTile)
+        else:
+          D.store(rD, tvmC, laneID, dTile)
+
+proc matmul_smem*[TAcc, TA, TB, BM, BN, BK, WM, WN, S](
+    mma: static BlockMma[TAcc, TA, TB, BM, BN, BK, WM, WN, S],
+    D, A, B: distinct TensorView) =
+  ## D = A·B, same staging and launch mapping as the block `gemm_smem` with
+  ## alpha = 1 and beta = 0.
+  gemm_smem(mma, D, 1.0'f32, A, B, 0.0'f32, D)
