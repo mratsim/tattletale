@@ -211,7 +211,7 @@ proc gemm_smem*[TAcc, TA, TB, BM, BN, BK, WM, WN, S](
         when D.T is float32:
           D.store(rD, tvmC, laneID, dTile)
         elif D.T is float16 or D.T is bfloat16:
-          when warpM == 16:
+          when warpM mod 16 == 0:
             let dRowStride = D.stride[0]
             let dColStride = D.stride[1]
             let outFull = m * BM + BM <= D.shape[0] and n * BN + BN <= D.shape[1]
@@ -220,11 +220,16 @@ proc gemm_smem*[TAcc, TA, TB, BM, BN, BK, WM, WN, S](
             let baseOff = D.offset + rowBase * dRowStride + colBase * dColStride
             let aligned = (cast[uint64](addr D.data[baseOff]) and 3'u64) == 0'u64
             if outFull and dColStride == 1 and aligned:
-              let pairs = warpN div 4
+              const
+                mReps = warpM div 16
+                pairs = mReps * (warpN div 4)
               for p in 0 ..< pairs:
                 let i = 2 * p
-                let row = rowBase + (p mod 2) * 8
-                let col = colBase + (p div 2) * 8
+                let atomPair = p div 2
+                let repM = when mReps == 1: 0 else: atomPair mod mReps
+                let repN = when mReps == 1: atomPair else: atomPair div mReps
+                let row = rowBase + repM * 16 + (p mod 2) * 8
+                let col = colBase + repN * 8
                 let off = D.offset + row * dRowStride + col
                 let packed = pack16Pair(D.T, rD[i], rD[i + 1])
                 let pOut = cast[ptr uint32](addr D.data[off])

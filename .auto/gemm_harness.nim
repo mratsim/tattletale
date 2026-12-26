@@ -25,8 +25,8 @@ const
   CompactWM* = 4
   CompactWN* = 2
   CompactThreads* = CompactWM * CompactWN * 32
-  WideTileM* = 64
-  WideTileN* = 128
+  WideTileM* = 128
+  WideTileN* = 64
   WideTileK* = 64
   WideWM* = 4
   WideWN* = 2
