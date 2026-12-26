@@ -7,6 +7,12 @@ export int_tuples, layout_algebra, tensors, tile_algebra, ceramic_testutils
 
 const
   ## Tile sizes selected per output-grid regime.
+  TinyTileM* = 32
+  TinyTileN* = 32
+  TinyTileK* = 64
+  TinyWM* = 2
+  TinyWN* = 4
+  TinyThreads* = TinyWM * TinyWN * 32
   CompactTileM* = 32
   CompactTileN* = 32
   CompactTileK* = 64
@@ -43,6 +49,10 @@ template launchSmem*(engine, dDev, aDev, bDev, M, N, K, iters: untyped) =
     launchOne(engine,
       blockMma(float32, bfloat16, bfloat16, WideTileM, WideTileN, WideTileK, WideWM, WideWN, 2),
       dDev, aDev, bDev, M, N, iters, WideThreads)
+  elif ceil_div(M, 32) * ceil_div(N, 32) < TargetSmCount:
+    launchOne(engine,
+      blockMma(float32, bfloat16, bfloat16, TinyTileM, TinyTileN, TinyTileK, TinyWM, TinyWN, 4),
+      dDev, aDev, bDev, M, N, iters, TinyThreads)
   else:
     launchOne(engine,
       blockMma(float32, bfloat16, bfloat16, CompactTileM, CompactTileN, CompactTileK, CompactWM, CompactWN, 4),

@@ -266,6 +266,20 @@ macro ldmatrixX4(ptrArg: typed): untyped =
   body.add newTree(nnkTupleConstr, rIds[0], rIds[1], rIds[2], rIds[3])
   result = newTree(nnkBlockExpr, newEmptyNode(), body)
 
+macro ldmatrixX2(ptrArg: typed): untyped =
+  let addrId = newIdentNode("ldmAddr")
+  let rIds = [newIdentNode("ldmR0"), newIdentNode("ldmR1")]
+  let asmStr = "\"{ .reg .b64 cvtaTmp; .reg .b32 cvtaDst; cvta.to.shared.u64 cvtaTmp, %2; cvt.u32.u64 cvtaDst, cvtaTmp; ldmatrix.sync.aligned.x2.m8n8.shared.b16 {%0,%1}, [cvtaDst]; }\" : \"=r\"(`ldmR0`), \"=r\"(`ldmR1`) : \"l\"(`ldmAddr`) : \"memory\""
+  var body = newStmtList()
+  body.add newTree(nnkLetSection,
+    newTree(nnkIdentDefs, addrId, newEmptyNode(), ptrArg))
+  for rid in rIds:
+    body.add newTree(nnkVarSection,
+      newTree(nnkIdentDefs, rid, newIdentNode("uint32"), newEmptyNode()))
+  body.add newTree(nnkAsmStmt, newEmptyNode(), newLit(asmStr))
+  body.add newTree(nnkTupleConstr, rIds[0], rIds[1])
+  result = newTree(nnkBlockExpr, newEmptyNode(), body)
+
 template ldsmLaneOffset(src: TensorView, row, col: int): int =
   when typeof(src.layout.stride[0]) is tuple:
     when typeof(src.layout.stride[0][0]) is F2:
@@ -315,30 +329,46 @@ template loadLdsm*[T, LD, LS](
     const
       stepK = mma.atom.getK()
       warpRows = (when op == opA: mma.BM div mma.WM else: mma.BN div mma.WN)
-      blocks = warpRows div 16
-    when stepK != 16 or warpRows mod 16 != 0:
-      {.error: "loadLdsm: 16-bit warp fragments require atom K 16 and warp rows a multiple of 16".}
-    let
-      t0 = threadIdx mod 8
-      t1 = (threadIdx div 8) mod 2
-      t2 = threadIdx div 16
-    let
-      laneRow = when op == opA: t0 + 8 * t1 else: t0 + 8 * t2
-      laneCol = when op == opA: 8 * t2 else: 8 * t1
-    for blk in 0 ..< blocks:
-      let row = tileID[0] * warpRows + blk * 16 + laneRow
-      let col = tileID[1] * stepK + laneCol
+    when stepK != 16:
+      {.error: "loadLdsm: 16-bit warp fragments require atom K 16".}
+    when op == opB and warpRows == 8:
+      let
+        t0 = threadIdx mod 8
+        t1 = (threadIdx div 8) mod 2
+        row = tileID[0] * warpRows + t0
+        col = tileID[1] * stepK + 8 * t1
       let offset = ldsmLaneOffset(src, row, col)
       let rowPtr = addr src.data[src.offset + offset]
-      let regs = ldmatrixX4(rowPtr)
-      let base = blk * 8
-      dst.data[base + 0] = elementFromBits(uint16(regs[0] and 0xffff'u32), T)
-      dst.data[base + 1] = elementFromBits(uint16(regs[0] shr 16), T)
-      dst.data[base + 2] = elementFromBits(uint16(regs[1] and 0xffff'u32), T)
-      dst.data[base + 3] = elementFromBits(uint16(regs[1] shr 16), T)
-      dst.data[base + 4] = elementFromBits(uint16(regs[2] and 0xffff'u32), T)
-      dst.data[base + 5] = elementFromBits(uint16(regs[2] shr 16), T)
-      dst.data[base + 6] = elementFromBits(uint16(regs[3] and 0xffff'u32), T)
-      dst.data[base + 7] = elementFromBits(uint16(regs[3] shr 16), T)
+      let regs = ldmatrixX2(rowPtr)
+      dst.data[0] = elementFromBits(uint16(regs[0] and 0xffff'u32), T)
+      dst.data[1] = elementFromBits(uint16(regs[0] shr 16), T)
+      dst.data[2] = elementFromBits(uint16(regs[1] and 0xffff'u32), T)
+      dst.data[3] = elementFromBits(uint16(regs[1] shr 16), T)
+    else:
+      when warpRows mod 16 != 0:
+        {.error: "loadLdsm: 16-bit warp fragments require warp rows a multiple of 16".}
+      const blocks = warpRows div 16
+      let
+        t0 = threadIdx mod 8
+        t1 = (threadIdx div 8) mod 2
+        t2 = threadIdx div 16
+      let
+        laneRow = when op == opA: t0 + 8 * t1 else: t0 + 8 * t2
+        laneCol = when op == opA: 8 * t2 else: 8 * t1
+      for blk in 0 ..< blocks:
+        let row = tileID[0] * warpRows + blk * 16 + laneRow
+        let col = tileID[1] * stepK + laneCol
+        let offset = ldsmLaneOffset(src, row, col)
+        let rowPtr = addr src.data[src.offset + offset]
+        let regs = ldmatrixX4(rowPtr)
+        let base = blk * 8
+        dst.data[base + 0] = elementFromBits(uint16(regs[0] and 0xffff'u32), T)
+        dst.data[base + 1] = elementFromBits(uint16(regs[0] shr 16), T)
+        dst.data[base + 2] = elementFromBits(uint16(regs[1] and 0xffff'u32), T)
+        dst.data[base + 3] = elementFromBits(uint16(regs[1] shr 16), T)
+        dst.data[base + 4] = elementFromBits(uint16(regs[2] and 0xffff'u32), T)
+        dst.data[base + 5] = elementFromBits(uint16(regs[2] shr 16), T)
+        dst.data[base + 6] = elementFromBits(uint16(regs[3] and 0xffff'u32), T)
+        dst.data[base + 7] = elementFromBits(uint16(regs[3] shr 16), T)
   else:
     dst.load(src, mma.getThreadValueMap(op), threadIdx, tileID)
