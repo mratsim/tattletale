@@ -19,11 +19,11 @@ const
   MediumWM* = 4
   MediumWN* = 2
   MediumThreads* = MediumWM * MediumWN * 32
-  CompactTileM* = 32
+  CompactTileM* = 64
   CompactTileN* = 32
   CompactTileK* = 128
-  CompactWM* = 2
-  CompactWN* = 2
+  CompactWM* = 4
+  CompactWN* = 1
   CompactThreads* = CompactWM * CompactWN * 32
   WideTileM* = 128
   WideTileN* = 64

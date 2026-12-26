@@ -106,7 +106,9 @@ template warpGridLayout*(mma: static BlockMma): untyped =
 
 template warpCoord*(mma: static BlockMma, thrID: int): (int, int) =
   let warpID = thrID div getLaneWidth()
-  idx2crd(warpGridLayout(mma), warpID)
+  let wr = warpID mod mma.WM
+  let wc = warpID div mma.WM
+  (wr, wc)
 
 template warpTileCoord*(mma: static BlockMma, m, n, thrID: int): (int, int) =
   let (wr, wc) = warpCoord(mma, thrID)
