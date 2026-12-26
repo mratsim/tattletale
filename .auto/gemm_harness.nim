@@ -21,7 +21,7 @@ const
   MediumThreads* = MediumWM * MediumWN * 32
   CompactTileM* = 32
   CompactTileN* = 32
-  CompactTileK* = 64
+  CompactTileK* = 128
   CompactWM* = 2
   CompactWN* = 2
   CompactThreads* = CompactWM * CompactWN * 32
@@ -66,5 +66,5 @@ template launchSmem*(engine, dDev, aDev, bDev, M, N, K, iters: untyped) =
       dDev, aDev, bDev, M, N, iters, TinyThreads)
   else:
     launchOne(engine,
-      blockMma(float32, bfloat16, bfloat16, CompactTileM, CompactTileN, CompactTileK, CompactWM, CompactWN, 4),
+      blockMma(float32, bfloat16, bfloat16, CompactTileM, CompactTileN, CompactTileK, CompactWM, CompactWN, 2),
       dDev, aDev, bDev, M, N, iters, CompactThreads)
