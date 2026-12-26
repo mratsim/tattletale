@@ -189,7 +189,29 @@ proc gemm_smem*[TAcc, TA, TB, BM, BN, BK, WM, WN, S](
           D.store(rD, tvmC, laneID, dTile)
         elif D.T is float16 or D.T is bfloat16:
           let rOut = rD.downcast(D.T)
-          D.store(rOut, tvmC, laneID, dTile)
+          when warpM == 16:
+            let dRowStride = D.stride[0]
+            let dColStride = D.stride[1]
+            let outFull = m * BM + BM <= D.shape[0] and n * BN + BN <= D.shape[1]
+            let rowBase = m * BM + wr * warpM + laneID div 4
+            let colBase = n * BN + wc * warpN + (laneID mod 4) * 2
+            let baseOff = D.offset + rowBase * dRowStride + colBase * dColStride
+            let aligned = (cast[uint64](addr D.data[baseOff]) and 3'u64) == 0'u64
+            if outFull and dColStride == 1 and aligned:
+              let pairs = warpN div 4
+              for p in 0 ..< pairs:
+                let i = 2 * p
+                let row = rowBase + (p mod 2) * 8
+                let col = colBase + (p div 2) * 8
+                let off = D.offset + row * dRowStride + col
+                let packed = cast[uint32](cast[uint16](rOut[i])) or
+                  (cast[uint32](cast[uint16](rOut[i + 1])) shl 16)
+                let pOut = cast[ptr uint32](addr D.data[off])
+                pOut[] = packed
+            else:
+              D.store(rOut, tvmC, laneID, dTile)
+          else:
+            D.store(rOut, tvmC, laneID, dTile)
         else:
           D.store(rD, tvmC, laneID, dTile)
 
