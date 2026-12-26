@@ -193,7 +193,7 @@ proc gemm_smem*[TAcc, TA, TB, BM, BN, BK, WM, WN, S](
         else:
           var rA: tile(TA, aLayout)
           var rB: tile(TB, bLayout)
-          for kStep in 0 ..< kSteps:
+          staticFor kStep, 0, kSteps:
             rA.loadLdsm(aSlot, mma, opA, laneID, (wr, kStep))
             rB.loadLdsm(bSlot, mma, opB, laneID, (wc, kStep))
             mma.atom.gemm_tile(rD, rA, rB, rD)
