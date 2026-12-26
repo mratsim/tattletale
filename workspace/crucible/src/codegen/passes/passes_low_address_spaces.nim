@@ -32,6 +32,7 @@ type
     clonesByOrigin: Table[string, seq[CirProc]]
   BodyRewrite = object
     env: Table[string, CirType]
+    vars: Table[string, CirStmt]
     binds: seq[LeafBind]
     ctx: InstantiateCtx
     fn: CirProc
@@ -81,6 +82,8 @@ proc internStruct(ctx: InstantiateCtx, fields: seq[CirField]): CirType =
       raiseAssert("struct name '" & cand.name & "' collides with another structure")
   ctx.types.add cand
   cand
+proc keepOrIntern(ctx: InstantiateCtx, orig: CirType, fields: seq[CirField]): CirType =
+  result = if fields.zip(orig.fields).allIt(sameType(it[0].typ, it[1].typ)): orig else: internStruct(ctx, fields)
 proc respaceType(t: CirType, binds: seq[LeafBind], ctx: InstantiateCtx, owner: string, strict: bool): CirType =
   case t.kind
   of ctVoid, ctBool, ctString, ctInt, ctUint, ctFloat, ctBf16, ctVector, ctSpan, ctProc: return t
@@ -99,7 +102,7 @@ proc respaceType(t: CirType, binds: seq[LeafBind], ctx: InstantiateCtx, owner: s
     let elem = respaceType(t.pElem, binds, ctx, owner, strict)
     result = if t.kind == ctPtr: tPtr(space, elem) else: tAptr(space, elem)
   of ctArray: result = tArray(t.aN, respaceType(t.aElem, binds, ctx, owner, strict))
-  of ctStruct: result = internStruct(ctx, t.fields.mapIt(fld(it.name, respaceType(it.typ, binds, ctx, owner, strict))))
+  of ctStruct: result = keepOrIntern(ctx, t, t.fields.mapIt(fld(it.name, respaceType(it.typ, binds, ctx, owner, strict))))
 proc typeSpace(t: CirType): tuple[found: bool, space: AddressSpace] =
   ## Returns the pointer leaf's address space. `space` is a `caDevice` placeholder when `found` is false.
   if t != nil and t.kind in {ctPtr, ctAptr}:
@@ -136,17 +139,21 @@ proc reconcileStored(r: var BodyRewrite, current, derived: CirType): CirType =
   if derived != nil and typeKey(derived, false, false) == typeKey(current, false, false):
     return derived
   r.respace(current)
-proc respaceTarget(t: CirType, operand: CirExpr): CirType =
-  if t != nil and t.kind in {ctPtr, ctAptr}:
+proc rewriteExpr(e: CirExpr, r: var BodyRewrite)
+proc rewriteChildren(e: CirExpr, r: var BodyRewrite) =
+  for ch in e.getExprChildren():
+    rewriteExpr(ch, r)
+proc respaceTarget(r: var BodyRewrite, t: CirType, operand: CirExpr): CirType =
+  let before = operand.getExprType()
+  rewriteExpr(operand, r)
+  let after = operand.getExprType()
+  if t != nil and t.kind in {ctPtr, ctAptr} and (r.clone or (before != nil and after != nil and not sameType(before, after))):
     let sp = exprSpace(operand)
     return (if sp.found: t.withAddressSpace(sp.space) else: t)
   t
 proc pickFieldType(e: CirExpr, f: CirField, r: var BodyRewrite): CirType =
-  for kvf in e.kvFields:
-    let vt = kvf.value.getExprType()
-    if kvf.name == f.name and vt != nil and typeKey(vt, false, false) == typeKey(f.typ, false, false):
-      return vt
-  r.respace(f.typ)
+  let matched = e.kvFields.filterIt(it.name == f.name).mapIt(it.value.getExprType()).filterIt(it != nil and typeKey(it, false, false) == typeKey(f.typ, false, false))
+  result = if matched.len > 0: matched[0] else: r.respace(f.typ)
 proc rewriteStmts(body: var seq[CirStmt], fn: CirProc, binds: seq[LeafBind], ctx: InstantiateCtx, sourceName: string, isClone: bool)
 proc rewriteCall(callee: CirExpr, args: seq[CirExpr], ctx: InstantiateCtx, validate: bool, sourceName: string) =
   if callee.kind != eSym or callee.builtin:
@@ -201,36 +208,26 @@ proc rewriteExpr(e: CirExpr, r: var BodyRewrite) =
   case e.kind
   of eSym: e.typ = (if r.env.hasKey(e.name): r.env[e.name] else: e.typ)
   of eAdd, eSub, eMul, eDiv, eMod, eShl, eShr, eBitAnd, eBitOr, eBitXor:
-    rewriteExpr(e.left, r)
-    rewriteExpr(e.right, r)
+    rewriteChildren(e, r)
     e.opType = reconcileStored(r, e.opType, e.left.getExprType())
   of eEq, eNeq, eLt, eLe:
-    rewriteExpr(e.a, r)
-    rewriteExpr(e.b, r)
+    rewriteChildren(e, r)
     e.cmpType = reconcileStored(r, e.cmpType, e.a.getExprType())
   of eNeg:
-    rewriteExpr(e.unOperand, r)
+    rewriteChildren(e, r)
     e.unType = reconcileStored(r, e.unType, e.unOperand.getExprType())
   of eTernary:
-    rewriteExpr(e.cond, r)
-    rewriteExpr(e.thenE, r)
-    rewriteExpr(e.elseE, r)
+    rewriteChildren(e, r)
     e.ternType = reconcileStored(r, e.ternType, e.thenE.getExprType())
-  of eCast, eConv:
-    rewriteExpr(e.castOperand, r)
-    e.castType = respaceTarget(e.castType, e.castOperand)
-  of eAddr:
-    rewriteExpr(e.addrOperand, r)
-    e.addrType = respaceTarget(e.addrType, e.addrOperand)
+  of eCast, eConv: e.castType = respaceTarget(r, e.castType, e.castOperand)
+  of eAddr: e.addrType = respaceTarget(r, e.addrType, e.addrOperand)
   of eSizeof: e.ofType = r.respace(e.ofType)
   of eOconstr:
-    for i in 0 ..< e.kvFields.len:
-      rewriteExpr(e.kvFields[i].value, r)
+    rewriteChildren(e, r)
     if e.ocType.kind == ctStruct:
-      e.ocType = internStruct(r.ctx, e.ocType.fields.mapIt(fld(it.name, pickFieldType(e, it, r))))
+      e.ocType = keepOrIntern(r.ctx, e.ocType, e.ocType.fields.mapIt(fld(it.name, pickFieldType(e, it, r))))
   of eAconstr:
-    for i in 0 ..< e.elems.len:
-      rewriteExpr(e.elems[i], r)
+    rewriteChildren(e, r)
     let firstT = if e.elems.len > 0: e.elems[0].getExprType() else: nil
     e.acType = (if firstT != nil and e.acType.kind == ctArray and typeKey(firstT, false, false) == typeKey(e.acType.aElem, false, false): tArray(e.acType.aN, firstT) else: r.respace(e.acType))
   of eNil: e.nilType = r.respace(e.nilType)
@@ -238,9 +235,7 @@ proc rewriteExpr(e: CirExpr, r: var BodyRewrite) =
     for i in 0 ..< e.args.len:
       rewriteExpr(e.args[i], r)
     rewriteCall(e.callee, e.args, r.ctx, r.clone, r.sourceName)
-  else:
-    for ch in e.getExprChildren():
-      rewriteExpr(ch, r)
+  else: rewriteChildren(e, r)
 proc rewriteStmts(body: var seq[CirStmt], fn: CirProc, binds: seq[LeafBind], ctx: InstantiateCtx, sourceName: string, isClone: bool) =
   var r = BodyRewrite(binds: binds, ctx: ctx, fn: fn, sourceName: sourceName, clone: isClone)
   for p in fn.params:
@@ -250,14 +245,19 @@ proc rewriteStmts(body: var seq[CirStmt], fn: CirProc, binds: seq[LeafBind], ctx
     of sVar:
       rewriteExpr(s.init, r)
       if s.init != nil:
-        let it = s.init.getExprType()
-        s.declType = (if it != nil and typeKey(it, false, false) == typeKey(s.declType, false, false): it else: r.respace(s.declType))
+        s.declType = reconcileStored(r, s.declType, s.init.getExprType())
       elif s.name == "result":
         s.declType = fn.ret
       r.env[s.name] = s.declType
+      r.vars[s.name] = s
     of sAsgn:
       rewriteExpr(s.lhs, r)
       rewriteExpr(s.rhs, r)
+      let rhsT = s.rhs.getExprType()
+      if s.lhs.kind == eSym and rhsT != nil and r.vars.hasKey(s.lhs.name) and r.env.hasKey(s.lhs.name) and typeKey(rhsT, false, false) == typeKey(r.env[s.lhs.name], false, false):
+        r.env[s.lhs.name] = rhsT
+        s.lhs.typ = rhsT
+        r.vars[s.lhs.name].declType = rhsT
     of sIte: rewriteExpr(s.cond, r)
     of sWhile: rewriteExpr(s.whileCond, r)
     of sRet:
@@ -287,7 +287,7 @@ proc instantiateAddressSpaceGenericsPass(m: CirModule) =
   for fn in originals:
     rewriteStmts(fn.body, fn, @[], ctx, fn.name, false)
   var placed: seq[CirProc]
-  # Clones are emitted after their origin and before their call sites.
+  # Each clone is emitted directly after its origin. Input order is preserved.
   for fn in originals:
     placed.add fn
     placed.add ctx.clonesByOrigin.getOrDefault(fn.name)

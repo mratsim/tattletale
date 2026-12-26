@@ -9,11 +9,9 @@
 
 import std/macros
 import workspace/crucible/src/codegen/ir/cirv2_lang
-import workspace/crucible/src/codegen/ir/cirv2_build
 import workspace/crucible/src/codegen/passes/pass_helpers
 import workspace/crucible/src/codegen/frontend/nim_to_crucible
 import workspace/crucible/src/codegen/passes/pass_datatypes
-import workspace/crucible/src/codegen/passes/passes_low_address_spaces
 import workspace/crucible/src/codegen/gpu_compiler
 import workspace/crucible/src/crucible_codegen
 import workspace/crucible/src/codegen/backends/backends_api
@@ -68,6 +66,14 @@ proc kernel(A: ptr UncheckedArray[uint32], dst: ptr UncheckedArray[float32]) {.g
   let divided = logical_divide_view(aSlice, make_layout((2, 2), (2, 1)))
   dst[0] = float32(divided.offset) + float32(paddedLoad(aSlice, 1, 0'u32))
 
+proc kernelAssign(A: ptr UncheckedArray[uint32], dst: ptr UncheckedArray[float32]) {.global.} =
+  var stage {.smem.}: array[48, uint32]
+  let aStage = make_view(addr stage[0], make_layout((2, 4), (4, 1)))
+  let aSlice = sliceView(aStage, 0)
+  var later: TensorView[uint32, Layout[typeof((2, 4)), typeof((4, 1))]]
+  later = logical_divide_view(aSlice, make_layout((2, 2), (2, 1)))
+  dst[0] = float32(later.offset)
+
 proc checkCall(callee: CirExpr, args: seq[CirExpr]) =
   if callee.kind != eSym or callee.builtin or callee.typ == nil or callee.typ.kind != ctProc:
     return
@@ -89,6 +95,9 @@ proc checkProcConsistency(fn: CirProc) =
         doAssert it != nil, "var " & s.name & " in " & fn.name & " has an untyped initializer"
         doAssert sameType(s.declType, it),
           "var " & s.name & " in " & fn.name & " declType diverges from its initializer"
+    of sAsgn:
+      doAssert sameType(s.lhs.getExprType(), s.rhs.getExprType()),
+        "assignment in " & fn.name & " lhs type diverges from its rhs"
     of sCall:
       checkCall(s.callCallee, s.callArgs)
     else: discard
@@ -112,6 +121,8 @@ macro checkCudaSource(p: typed): untyped =
 proc runTest() =
   let source = checkCudaSource(kernel)
   doAssert source.len > 0, "the CUDA printer returns empty source"
+  let assignSource = checkCudaSource(kernelAssign)
+  doAssert assignSource.len > 0, "the CUDA printer returns empty source for the assignment kernel"
 
 when isMainModule:
   runTest()

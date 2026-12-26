@@ -744,10 +744,11 @@ proc runTest() =
       varD("keep", pTh),
       callS(extCall, @[sym("p", pD)]),
       callS(builtinCall, @[sym("p", pD)]),
-      invokeS(helper, @[sym("p", pD)])])
+      invokeS(helper, @[sym("p", pD)]),
+      varD("gd", pD, sym("gd", pD))])
     let k = procD("k", @[param("s", pTg)], tVoid(), @[invokeS(work, @[sym("s", pTg)])])
     let m = moduleD("nonModule", @[], @[helper, work, k])
-    m.globals = @[varD("g", pTh)]
+    m.globals = @[varD("g", pTh), varD("gd", pD)]
     m.verifyIR = false
     runPass(m)
     doAssert m.procs.len == 5, "module callees clone while non-module and builtin callees stay single"
@@ -777,6 +778,11 @@ proc runTest() =
     doAssert hcall.kind == sCall and hcall.callCallee.name == hc.name
     doAssert hcall.callCallee.typ.params[0].addressSpace == caThreadgroup
     doAssert hc.params[0].typ.addressSpace == caThreadgroup
+    let gd = wc.body[5]
+    doAssert gd.init.kind == eSym and gd.init.name == "gd" and
+      gd.init.typ.addressSpace == caDevice,
+      "a device global symbol is not respaced by the clone binds"
+    doAssert gd.declType.addressSpace == caDevice
 
   block builtinSkipped:
     let barrier = procD("barrier", @[param("p", pD)], tVoid(), @[])
@@ -905,6 +911,239 @@ proc runTest() =
       "a proc field is copied unchanged"
     doAssert hc.body[0].init.kind == eOconstr and hc.body[0].init.ocType.name == hc.ret.name
 
+
+  block originalBodyAssignment:
+    let viewD = viewType("View", caDevice)
+    let viewTg = viewType("ViewTg", caThreadgroup)
+    let make = procD("make", @[param("v", viewD)], viewD, @[
+      varD("r", viewD, oconstrE(viewD,
+        kv("data", dotE(sym("v", viewD), "data")),
+        kv("n", dotE(sym("v", viewD), "n")))),
+      retS(sym("r", viewD))])
+    let consume = procD("consume", @[param("w", viewD), param("dst", pD)], tVoid(), @[
+      asgnS(derefE(sym("dst", pD)), derefE(dotE(sym("w", viewD), "data")))])
+    let pick = procD("pick", @[param("p", pD)], pD, @[retS(sym("p", pD))])
+    let useP = procD("useP", @[param("q", pD)], tVoid(), @[
+      asgnS(derefE(sym("q", pD)), intLit(0, t32))])
+    let caller = procD("caller", @[param("s", viewTg), param("dst", pTg), param("src", pTg)], tVoid(), @[
+      varD("w", viewD),
+      asgnS(sym("w", viewD), invokeE(make, @[sym("s", viewTg)])),
+      asgnS(derefE(sym("dst", pTg)), derefE(dotE(sym("w", viewD), "data"))),
+      invokeS(consume, @[sym("w", viewD), sym("dst", pTg)]),
+      varD("q", pD),
+      asgnS(sym("q", pD), invokeE(pick, @[sym("src", pTg)])),
+      invokeS(useP, @[sym("q", pD)])])
+    let m = moduleD("origAssign", @[viewD, viewTg], @[make, consume, pick, useP, caller])
+    runPass(m)
+    doAssert m.procs.len == 9
+    let mk = m.procs[1]
+    let ck = m.procs[3]
+    let pk = m.procs[5]
+    let uk = m.procs[7]
+    let orig = m.procs[8]
+    doAssert orig.name == "caller"
+    doAssert mk.name.startsWith("make_") and ck.name.startsWith("consume_")
+    doAssert pk.name.startsWith("pick_") and uk.name.startsWith("useP_")
+    let wDecl = orig.body[0]
+    doAssert wDecl.init == nil and wDecl.declType.name == mk.ret.name,
+      "an uninitialized original local assigned a clone result follows the clone type"
+    doAssert wDecl.declType.name != "View"
+    let wAsg = orig.body[1]
+    doAssert wAsg.lhs.kind == eSym and wAsg.lhs.name == "w" and
+      wAsg.rhs.kind == eCall and wAsg.rhs.callee.name == mk.name
+    doAssert sameType(wAsg.lhs.typ, wAsg.rhs.getExprType()) and wAsg.lhs.typ.name == mk.ret.name
+    let read = orig.body[2].rhs
+    doAssert read.kind == eDeref and read.derefOperand.kind == eDot
+    doAssert read.derefOperand.dotBase.typ.name == mk.ret.name,
+      "later reads follow the assignment-updated local type"
+    doAssert read.derefOperand.getExprType().addressSpace == caThreadgroup
+    let forward = orig.body[3]
+    doAssert forward.kind == sCall and forward.callCallee.name == ck.name
+    doAssert forward.callArgs[0].typ.name == mk.ret.name and
+      forward.callCallee.typ.params[0].name == mk.ret.name and ck.params[0].typ.name == mk.ret.name
+    doAssert ck.params[0].typ.fields[0].typ.addressSpace == caThreadgroup and
+      ck.params[1].typ.addressSpace == caThreadgroup
+    let qDecl = orig.body[4]
+    doAssert qDecl.init == nil and qDecl.declType.addressSpace == caThreadgroup,
+      "an uninitialized original pointer local assigned a clone result follows the clone type"
+    let qAsg = orig.body[5]
+    doAssert qAsg.lhs.kind == eSym and qAsg.lhs.name == "q" and
+      qAsg.rhs.kind == eCall and qAsg.rhs.callee.name == pk.name
+    doAssert sameType(qAsg.lhs.typ, qAsg.rhs.getExprType()) and
+      qAsg.lhs.typ.addressSpace == caThreadgroup
+    let pforward = orig.body[6]
+    doAssert pforward.kind == sCall and pforward.callCallee.name == uk.name and
+      pforward.callArgs[0].typ.addressSpace == caThreadgroup
+    doAssert uk.params[0].typ.addressSpace == caThreadgroup and pk.ret.addressSpace == caThreadgroup
+
+  block originalBodyStoredExpressions:
+    let viewD = viewType("View", caDevice)
+    let viewTg = viewType("ViewTg", caThreadgroup)
+    let make = procD("make", @[param("v", viewD)], viewD, @[
+      varD("r", viewD, oconstrE(viewD,
+        kv("data", dotE(sym("v", viewD), "data")),
+        kv("n", dotE(sym("v", viewD), "n")))),
+      retS(sym("r", viewD))])
+    let slot = tStruct("Slot", fld("w", viewD), fld("tag", tInt(32)))
+    let slotTg = tStruct("SlotTg", fld("w", viewTg), fld("tag", tInt(32)))
+    let arrD = tArray(2, pD)
+    let pick = procD("pick", @[param("p", pD)], pD, @[retS(sym("p", pD))])
+    let caller = procD("caller", @[param("s", viewTg), param("p", pTg)], tVoid(), @[
+      varD("w", viewD, invokeE(make, @[sym("s", viewTg)])),
+      varD("q", pD, invokeE(pick, @[sym("p", pTg)])),
+      varD("slot", slot, oconstrE(slot, kv("w", sym("w", viewD)), kv("tag", intLit(0, t32)))),
+      varD("ad", pD, addE(pD, sym("q", pD), intLit(1, pD))),
+      varD("neg", pD, negE(pD, sym("q", pD))),
+      varD("cmp", tBool(), eqE(sym("q", pD), sym("q", pD))),
+      varD("tern", pD, ternaryE(pD, trueE(), sym("q", pD), sym("q", pD))),
+      varD("arr", arrD, aconstrE(arrD, sym("q", pD), sym("q", pD))),
+      varD("empty", arrD, aconstrE(arrD)),
+      varD("n", pD, nilE(pD))])
+    let m = moduleD("origExpr", @[viewD, viewTg, slot, slotTg, arrD], @[pick, make, caller])
+    runPass(m)
+    let pk = m.procs[1]
+    let orig = m.procs[4]
+    doAssert orig.name == "caller"
+    let w = orig.body[0]
+    doAssert w.init.kind == eCall and w.init.callee.name.startsWith("make_")
+    doAssert w.declType.name == m.procs[3].ret.name and w.declType.name == "ViewTg"
+    let q = orig.body[1]
+    doAssert q.init.kind == eCall and q.init.callee.name == pk.name
+    doAssert q.declType.addressSpace == caThreadgroup
+    let slotInit = orig.body[2].init
+    doAssert slotInit.kind == eOconstr and slotInit.ocType.name == "SlotTg",
+      "original oconstr follows clone-returned field, got: " & slotInit.ocType.name
+    doAssert slotInit.ocType.fields[0].typ.name == "ViewTg"
+    doAssert slotInit.ocType.fields[1].typ.kind == ctInt
+    doAssert slotInit.kvFields[0].value.typ.name == w.declType.name
+    doAssert orig.body[2].declType.name == "SlotTg"
+    let ad = orig.body[3]
+    doAssert ad.init.kind == eAdd and ad.init.opType.addressSpace == caThreadgroup
+    doAssert ad.init.left.typ.addressSpace == caThreadgroup and ad.declType.addressSpace == caThreadgroup
+    let neg = orig.body[4]
+    doAssert neg.init.kind == eNeg and neg.init.unType.addressSpace == caThreadgroup
+    doAssert neg.init.unOperand.typ.addressSpace == caThreadgroup and neg.declType.addressSpace == caThreadgroup
+    let cmp = orig.body[5]
+    doAssert cmp.init.kind == eEq and cmp.init.cmpType.addressSpace == caThreadgroup
+    doAssert cmp.init.a.typ.addressSpace == caThreadgroup and cmp.declType.kind == ctBool
+    let tern = orig.body[6]
+    doAssert tern.init.kind == eTernary and tern.init.ternType.addressSpace == caThreadgroup
+    doAssert tern.init.thenE.typ.addressSpace == caThreadgroup and tern.declType.addressSpace == caThreadgroup
+    let arr = orig.body[7]
+    doAssert arr.init.kind == eAconstr and arr.init.acType.kind == ctArray and arr.init.acType.aN == 2
+    doAssert arr.init.acType.aElem.addressSpace == caThreadgroup and
+      arr.init.elems[0].typ.addressSpace == caThreadgroup
+    doAssert arr.declType.kind == ctArray and arr.declType.aElem.addressSpace == caThreadgroup
+    let empty = orig.body[8]
+    doAssert empty.init.kind == eAconstr and empty.init.elems.len == 0
+    doAssert empty.init.acType.kind == ctArray and empty.init.acType.aN == 2
+    doAssert empty.init.acType.aElem.addressSpace == caDevice and
+      empty.declType.kind == ctArray and empty.declType.aElem.addressSpace == caDevice
+    let nilVar = orig.body[9]
+    doAssert nilVar.init.kind == eNil and nilVar.init.nilType.addressSpace == caDevice and
+      nilVar.declType.addressSpace == caDevice
+    doAssert m.procs[0].ret.addressSpace == caDevice
+    doAssert m.procs[2].ret.name == "View" and m.procs[2].body[0].init.ocType.name == "View"
+
+  block unchangedNominalStructOriginal:
+    let alpha = tStruct("Alpha", fld("p", pD), fld("n", t32))
+    let beta = tStruct("Beta", fld("p", pD), fld("n", t32))
+    let build = proc(types: seq[CirType]): CirModule =
+      let make = procD("makeBeta", @[param("v", beta)], beta, @[
+        varD("r", beta, oconstrE(beta,
+          kv("p", dotE(sym("v", beta), "p")),
+          kv("n", dotE(sym("v", beta), "n")))),
+        retS(sym("r", beta))])
+      moduleD("unchangedNominal", types, @[make])
+    for types in [@[alpha, beta], @[beta, alpha]]:
+      let m = build(types)
+      let orig = m.procs[0]
+      doAssert m.procs.len == 1 and orig.name == "makeBeta"
+      doAssert m.types.len == types.len, "unchanged original struct does not grow m.types"
+      for t in m.types:
+        doAssert not t.name.startsWith("AS_")
+      doAssert orig.ret.name == "Beta" and orig.ret == beta
+      doAssert orig.body[0].declType.name == "Beta"
+      doAssert orig.body[0].init.kind == eOconstr and orig.body[0].init.ocType.name == "Beta"
+      doAssert orig.body[0].init.ocType == beta
+      doAssert orig.body[1].retVal.kind == eSym and orig.body[1].retVal.typ.name == "Beta"
+      doAssert sameType(orig.body[1].retVal.getExprType(), orig.ret)
+    let betaTg = tStruct("BetaTg", fld("p", pTg), fld("n", t32))
+    let makeC = procD("makeBeta", @[param("v", beta)], beta, @[
+      varD("r", beta, oconstrE(beta,
+        kv("p", dotE(sym("v", beta), "p")),
+        kv("n", dotE(sym("v", beta), "n")))),
+      retS(sym("r", beta))])
+    let call = procD("call", @[param("b", betaTg)], tVoid(), @[invokeS(makeC, @[sym("b", betaTg)])])
+    let mc = moduleD("cloneNominal", @[alpha, beta], @[makeC, call])
+    runPass(mc)
+    doAssert mc.procs.len == 3
+    let mcClone = mc.procs[1]
+    doAssert mcClone.name.startsWith("makeBeta_")
+    doAssert mcClone.ret.name.startsWith("AS_")
+    doAssert mcClone.body[0].init.kind == eOconstr and
+      mcClone.body[0].init.ocType.name == mcClone.ret.name
+    doAssert mcClone.ret.fields[0].typ.addressSpace == caThreadgroup
+    doAssert mc.procs[0].ret.name == "Beta"
+    doAssert mc.procs[0].body[0].init.ocType.name == "Beta"
+    var minted = 0
+    for t in mc.types:
+      if t.kind == ctStruct and t.name.startsWith("AS_"):
+        minted.inc
+    doAssert minted == 1, "clone still mints one respaced struct variant"
+
+  block originalCastTargets:
+    let pRetD = tPtr(caDevice, pTg)
+    let castProc = procD("castD", @[param("s", pTg)], pD, @[retS(castE(pD, sym("s", pTg)))])
+    let addrProc = procD("addrD", @[param("s", pTg)], pRetD, @[retS(addrE(pRetD, sym("s", pTg)))])
+    let idProc = procD("id", @[param("p", pD)], pD, @[retS(sym("p", pD))])
+    let followProc = procD("follow", @[param("s", pTg)], tVoid(), @[
+      varD("c", pD, castE(pD, invokeE(idProc, @[sym("s", pTg)]))),
+      discardS(sym("c", pD))])
+    let m = moduleD("origCast", @[], @[castProc, addrProc, idProc, followProc])
+    runPass(m)
+    doAssert m.procs.len == 5
+    let castD = m.procs[0]
+    let addrD = m.procs[1]
+    let id = m.procs[2]
+    let idClone = m.procs[3]
+    let follow = m.procs[4]
+    doAssert castD.name == "castD" and addrD.name == "addrD" and follow.name == "follow"
+    doAssert id.name == "id" and idClone.name.startsWith("id_")
+    doAssert castD.ret.addressSpace == caDevice
+    let castVal = castD.body[0].retVal
+    doAssert castVal.kind == eCast and castVal.castType.addressSpace == caDevice,
+      "an unchanged original cross-space cast keeps its declared target"
+    doAssert castVal.castOperand.getExprType().addressSpace == caThreadgroup
+    doAssert sameType(castVal.getExprType(), castD.ret)
+    doAssert addrD.ret.addressSpace == caDevice and addrD.ret.pElem.addressSpace == caThreadgroup
+    let addrVal = addrD.body[0].retVal
+    doAssert addrVal.kind == eAddr and addrVal.addrType.addressSpace == caDevice,
+      "an unchanged original cross-space addr keeps its declared target"
+    doAssert addrVal.addrType.pElem.addressSpace == caThreadgroup
+    doAssert addrVal.addrOperand.getExprType().addressSpace == caThreadgroup
+    doAssert sameType(addrVal.getExprType(), addrD.ret)
+    doAssert id.ret.addressSpace == caDevice and idClone.params[0].typ.addressSpace == caThreadgroup
+    let followCast = follow.body[0]
+    doAssert followCast.init.kind == eCast and followCast.init.castType.addressSpace == caThreadgroup,
+      "a cast over a clone-retyped operand follows the operand"
+    doAssert followCast.init.castOperand.kind == eCall and
+      followCast.init.castOperand.callee.name == idClone.name
+    doAssert followCast.init.castOperand.callee.typ.ret.addressSpace == caThreadgroup
+    doAssert followCast.declType.addressSpace == caThreadgroup
+    doAssert follow.body[1].discardVal.typ.addressSpace == caThreadgroup
+
+  block branchConditionTypes:
+    let f = procD("f", @[param("p", pD)], tVoid(), @[
+      whileS(neqE(sym("p", pD), nilE(pD)), @[]),
+      iteS(neqE(sym("p", pD), nilE(pD)), @[], @[])])
+    let k = procD("k", @[param("s", pTg)], tVoid(), @[invokeS(f, @[sym("s", pTg)])])
+    let m = moduleD("cond", @[], @[f, k])
+    runPass(m)
+    let fc = m.procs[1]
+    doAssert fc.body[0].whileCond.a.typ.addressSpace == caThreadgroup
+    doAssert fc.body[0].whileCond.b.nilType.addressSpace == caThreadgroup
+    doAssert fc.body[1].cond.a.typ.addressSpace == caThreadgroup
 
 when isMainModule:
   runTest()
