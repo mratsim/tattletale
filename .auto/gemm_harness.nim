@@ -7,13 +7,18 @@ export int_tuples, layout_algebra, tensors, tile_algebra, ceramic_testutils
 
 const
   ## Tile sizes selected per output-grid regime.
-  CompactTileM* = 64
+  CompactTileM* = 32
   CompactTileN* = 64
   CompactTileK* = 64
+  CompactWM* = 2
+  CompactWN* = 4
+  CompactThreads* = CompactWM * CompactWN * 32
   WideTileM* = 128
   WideTileN* = 64
   WideTileK* = 64
-  BlockThreads* = 512
+  WideWM* = 8
+  WideWN* = 2
+  WideThreads* = WideWM * WideWN * 32
   TargetSmCount* = 188
 
 proc fillInputs*[TVa, TVb](aTV: TVa, bTV: TVb, M, N, K: int) =
@@ -28,17 +33,17 @@ proc smemGemmLoop*(mma: static BlockMma, D, A, B: distinct TensorView, iters: in
   for _ in 0 ..< iters:
     matmul_smem(mma, D, A, B)
 
-template launchOne(engine, mma, dDev, aDev, bDev, M, N, iters: untyped) =
+template launchOne(engine, mma, dDev, aDev, bDev, M, N, iters: untyped, threads: static int) =
   engine.launchDeviceFn smemGemmLoop(mma, dDev, aDev, bDev, iters) do:
     grid = (ceil_div(M, mma.BM), ceil_div(N, mma.BN))
-    blk = (BlockThreads, 1)
+    blk = (threads, 1)
 
 template launchSmem*(engine, dDev, aDev, bDev, M, N, K, iters: untyped) =
   if selectBlockTileClass(M, N, TargetSmCount) == btcWide:
     launchOne(engine,
-      blockMma(float32, bfloat16, bfloat16, WideTileM, WideTileN, WideTileK, 8, 2, 2),
-      dDev, aDev, bDev, M, N, iters)
+      blockMma(float32, bfloat16, bfloat16, WideTileM, WideTileN, WideTileK, WideWM, WideWN, 2),
+      dDev, aDev, bDev, M, N, iters, WideThreads)
   else:
     launchOne(engine,
-      blockMma(float32, bfloat16, bfloat16, CompactTileM, CompactTileN, CompactTileK, 4, 4, 2),
-      dDev, aDev, bDev, M, N, iters)
+      blockMma(float32, bfloat16, bfloat16, CompactTileM, CompactTileN, CompactTileK, CompactWM, CompactWN, 2),
+      dDev, aDev, bDev, M, N, iters, CompactThreads)
