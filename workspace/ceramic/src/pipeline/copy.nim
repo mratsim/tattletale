@@ -314,7 +314,7 @@ proc stagedCopyImpl[T, LD, LS](
     srcStartFlat = srcOffset(rowOrigin, kOrigin)
     srcFast = when srcRank == 2:
       dstAligned and tileIn and srcKStride === 1 and
-        srcRowStride mod chunkElems == 0 and srcStartFlat mod chunkElems == 0 and
+        srcRowStride mod chunkElems === 0 and srcStartFlat mod chunkElems === 0 and
         ((cast[uint64](srcBase) + uint64(srcStartFlat) * uint64(elemBytes)) and 15'u64) == 0'u64
     else:
       false
