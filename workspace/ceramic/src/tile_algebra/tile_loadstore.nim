@@ -227,6 +227,30 @@ template elementFromBits(bits: uint16, dest: typedesc): untyped =
   else:
     cast[dest](bits)
 
+macro cvtPackRaw(instr: static string, a, b: typed): untyped =
+  let rId = newIdentNode("cvtPack")
+  let aId = newIdentNode("cvtA")
+  let bId = newIdentNode("cvtB")
+  var body = newStmtList()
+  body.add newTree(nnkLetSection,
+    newTree(nnkIdentDefs, aId, newEmptyNode(), a),
+    newTree(nnkIdentDefs, bId, newEmptyNode(), b))
+  body.add newTree(nnkVarSection,
+    newTree(nnkIdentDefs, rId, newIdentNode("uint32"), newEmptyNode()))
+  let asmStr = "\"" & instr & " %0, %1, %2;\" : \"=r\"(`cvtPack`) : \"f\"(`cvtA`), \"f\"(`cvtB`)"
+  body.add newTree(nnkAsmStmt, newEmptyNode(), newLit(asmStr))
+  body.add rId
+  result = newTree(nnkBlockExpr, newEmptyNode(), body)
+
+template pack16Pair*(DType: typedesc, lo, hi: float32): uint32 =
+  ## Packs two float32 values into a 16-bit pair register, `lo` in the low half.
+  when DType is bfloat16:
+    cvtPackRaw("cvt.rn.bf16x2.f32", hi, lo)
+  elif DType is float16:
+    cvtPackRaw("cvt.rn.f16x2.f32", hi, lo)
+  else:
+    {.error: "pack16Pair: requires bfloat16 or float16 destination type".}
+
 macro ldmatrixX4(ptrArg: typed): untyped =
   let addrId = newIdentNode("ldmAddr")
   let rIds = [newIdentNode("ldmR0"), newIdentNode("ldmR1"),

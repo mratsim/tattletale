@@ -188,7 +188,6 @@ proc gemm_smem*[TAcc, TA, TB, BM, BN, BK, WM, WN, S](
         when D.T is float32:
           D.store(rD, tvmC, laneID, dTile)
         elif D.T is float16 or D.T is bfloat16:
-          let rOut = rD.downcast(D.T)
           when warpM == 16:
             let dRowStride = D.stride[0]
             let dColStride = D.stride[1]
@@ -204,13 +203,14 @@ proc gemm_smem*[TAcc, TA, TB, BM, BN, BK, WM, WN, S](
                 let row = rowBase + (p mod 2) * 8
                 let col = colBase + (p div 2) * 8
                 let off = D.offset + row * dRowStride + col
-                let packed = cast[uint32](cast[uint16](rOut[i])) or
-                  (cast[uint32](cast[uint16](rOut[i + 1])) shl 16)
+                let packed = pack16Pair(D.T, rD[i], rD[i + 1])
                 let pOut = cast[ptr uint32](addr D.data[off])
                 pOut[] = packed
             else:
+              let rOut = rD.downcast(D.T)
               D.store(rOut, tvmC, laneID, dTile)
           else:
+            let rOut = rD.downcast(D.T)
             D.store(rOut, tvmC, laneID, dTile)
         else:
           D.store(rD, tvmC, laneID, dTile)
