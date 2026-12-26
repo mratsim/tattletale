@@ -89,6 +89,8 @@ func `==`*[V: static int](a: Int[V], b: int): bool {.error: "`==` is not defined
 func `==`*[V: static int](a: int, b: Int[V]): bool {.error: "`==` is not defined for Int. If this comparison is intentional, please use `===`".}
 func `==`*[V, U: static int](a: Int[V], b: Int[U]): bool {.error: "`==` is not defined for Int. If this comparison is intentional, please use `===`".}
 
+template constVal*[V: static int](_: Int[V]): int = V
+
 template rank*(t: typedesc[IntOrIntTuple]): static int =
   when t is (int or Int):
     1
@@ -504,3 +506,4 @@ func getF2StaticInt*(leafTy: NimNode): int {.compileTime.} =
 template abs*[V: static int](x: F2[V]): auto = x
 template toInt*(x: F2Val): int = x.val
 template toInt*[V: static int](x: F2[V]): int = V
+template constVal*[V: static int](_: F2[V]): int = V

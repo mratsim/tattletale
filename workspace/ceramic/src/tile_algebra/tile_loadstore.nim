@@ -10,6 +10,7 @@ import workspace/crucible
 import workspace/ceramic/src/int_tuples/int_tuples_unsanctioned_helpers
 import workspace/ceramic/src/layout_algebra
 import workspace/macroutils
+import workspace/ceramic/src/integer_semi_modules
 import workspace/ceramic/src/tensors
 import workspace/ceramic/src/hardware/h_mma_configgen
 import ./tile_matmul
@@ -241,6 +242,25 @@ macro ldmatrixX4(ptrArg: typed): untyped =
   body.add newTree(nnkTupleConstr, rIds[0], rIds[1], rIds[2], rIds[3])
   result = newTree(nnkBlockExpr, newEmptyNode(), body)
 
+template ldsmLaneOffset(src: TensorView, row, col: int): int =
+  when typeof(src.layout.stride[0]) is tuple:
+    when typeof(src.layout.stride[0][0]) is F2:
+      const
+        rowGroup = constVal(src.layout.shape[0][0])
+        rowStride = constVal(src.layout.shape[1])
+        swRowInner = constVal(src.layout.stride[0][0])
+        swRowOuter = constVal(src.layout.stride[0][1])
+        swColStride = constVal(src.layout.stride[1])
+        chunkElems = 16 div sizeof(src.T)
+      when swColStride == 1 and swRowInner == (rowStride xor chunkElems) and swRowOuter == rowGroup * rowStride:
+        (row * rowStride + col) xor ((row mod rowGroup) * chunkElems)
+      else:
+        crd2idx(src.layout, (row, col))
+    else:
+      crd2idx(src.layout, (row, col))
+  else:
+    crd2idx(src.layout, (row, col))
+
 # ═══════════════════════════════════════════════════════════════════════
 #  ldmatrix fragment load
 # ═══════════════════════════════════════════════════════════════════════
@@ -284,7 +304,7 @@ template loadLdsm*[T, LD, LS](
     for blk in 0 ..< blocks:
       let row = tileID[0] * warpRows + blk * 16 + laneRow
       let col = tileID[1] * stepK + laneCol
-      let offset = crd2idx(src.layout, (row, col))
+      let offset = ldsmLaneOffset(src, row, col)
       let rowPtr = addr src.data[src.offset + offset]
       let regs = ldmatrixX4(rowPtr)
       let base = blk * 8

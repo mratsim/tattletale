@@ -293,11 +293,15 @@ proc stagedCopyImpl[T, LD, LS](
     cast[ptr UncheckedArray[T]](addr dstSlot.data[dstSlot.offset + elemOff])
   template dstElemOff(rc, kLocal: int): int =
     when swizzled:
-      let ri = rc mod rowGroup
-      let ro = rc div rowGroup
-      f2MulConst(ri, swRowInner) xor
-        f2MulConst(ro, swRowOuter) xor
-        f2MulConst(kLocal, swColStride)
+      when swColStride == 1 and swRowInner == (rowStride xor chunkElems) and
+          swRowOuter == rowGroup * rowStride:
+        (rc * rowStride + kLocal) xor ((rc mod rowGroup) * chunkElems)
+      else:
+        let ri = rc mod rowGroup
+        let ro = rc div rowGroup
+        f2MulConst(ri, swRowInner) xor
+          f2MulConst(ro, swRowOuter) xor
+          f2MulConst(kLocal, swColStride)
     else:
       rc * rowStride + kLocal
   template emitChunk(dstPtr: ptr UncheckedArray[T], srcPtr: ptr UncheckedArray[T], predicate: bool) =
