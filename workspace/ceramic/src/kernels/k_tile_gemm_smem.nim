@@ -161,6 +161,8 @@ proc gemm_smem*[TAcc, TA, TB, BM, BN, BK, WM, WN, S](
   let cSize = cGrid.size()
   for tileID in countup(cGrid.getLocalTileID(), cSize - 1, gridStride):
     let (m, n) = idx2crd(cGrid, tileID)
+    # Narrow blocks retain the entry barrier.
+    # Wider blocks skip it on single-tile launches.
     pipelinedGuarded(slot, k in 0 ..< kTiles, stages = S, entryGuard = (when BM <= 32: gridStride < cSize or cSize >= 0 else: gridStride < cSize)):
       prologue:
         var rD: tile(TAcc, cLayout)
