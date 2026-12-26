@@ -13,6 +13,12 @@ const
   TinyWM* = 2
   TinyWN* = 2
   TinyThreads* = TinyWM * TinyWN * 32
+  MediumTileM* = 64
+  MediumTileN* = 64
+  MediumTileK* = 64
+  MediumWM* = 4
+  MediumWN* = 2
+  MediumThreads* = MediumWM * MediumWN * 32
   CompactTileM* = 32
   CompactTileN* = 32
   CompactTileK* = 64
@@ -46,9 +52,14 @@ template launchOne(engine, mma, dDev, aDev, bDev, M, N, iters: untyped, threads:
 
 template launchSmem*(engine, dDev, aDev, bDev, M, N, K, iters: untyped) =
   if selectBlockTileClass(M, N, TargetSmCount) == btcWide:
-    launchOne(engine,
-      blockMma(float32, bfloat16, bfloat16, WideTileM, WideTileN, WideTileK, WideWM, WideWN, 2),
-      dDev, aDev, bDev, M, N, iters, WideThreads)
+    if ceil_div(M, 128) * ceil_div(N, 64) < TargetSmCount:
+      launchOne(engine,
+        blockMma(float32, bfloat16, bfloat16, MediumTileM, MediumTileN, MediumTileK, MediumWM, MediumWN, 2),
+        dDev, aDev, bDev, M, N, iters, MediumThreads)
+    else:
+      launchOne(engine,
+        blockMma(float32, bfloat16, bfloat16, WideTileM, WideTileN, WideTileK, WideWM, WideWN, 2),
+        dDev, aDev, bDev, M, N, iters, WideThreads)
   elif ceil_div(M, 32) * ceil_div(N, 32) < TargetSmCount:
     launchOne(engine,
       blockMma(float32, bfloat16, bfloat16, TinyTileM, TinyTileN, TinyTileK, TinyWM, TinyWN, 4),
