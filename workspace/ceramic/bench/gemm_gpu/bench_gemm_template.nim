@@ -27,7 +27,6 @@ import workspace/ceramic/bench/gemm_gpu/bench_kernel_gemm_smem_s1
 import workspace/ceramic/src/tile_algebra
 import workspace/ceramic/tests/ceramic_testutils
 import workspace/ceramic/bench/gemm_gpu/bench_blueprint
-import workspace/ceramic/tests/kernels/k_gemm/kernel_gemm_template
 
 export bench_blueprint
 export int_tuples
@@ -68,25 +67,6 @@ template benchGemm*(op: string, M, N, K, iters: int, body: untyped) =
   body
   let benchStop = getMonoTime()
   discard report(op & ": gemm", config, benchStart, benchStop, iters, flops)
-
-proc assertGemmHostRef*(
-    dHost: auto, aHost: auto, bHost: auto, M, N, K: int,
-    rtol, abstol: float64, label: string) =
-  ## Checks a benchmark result against the fp32 host reference.
-  var
-    cHost = makeHostTensor(float32, (M, N), (N, 1))
-    refHost = makeHostTensor(float32, (M, N), (N, 1))
-  for i in 0 ..< M * N:
-    cHost.data[i] = 0.0'f32
-  gemm_ref(refHost, 1.0'f32, aHost, bHost, 0.0'f32, cHost)
-  when typeof(dHost.data[0]) is bfloat16 or typeof(dHost.data[0]) is float16:
-    let got = dHost.to(float32)
-    assertAllClose(got.view(), refHost.view(), rtol = rtol, abstol = abstol,
-      msg = label)
-  else:
-    assertAllClose(dHost.view(), refHost.view(), rtol = rtol, abstol = abstol,
-      msg = label)
-  echo "[verify] ", label, " OK"
 
 proc benchCeramic*[E: HwEngine](engine: E, M, N, K, iters: int): auto =
   ## Original `k_tile_gemm`: f16 A k-contiguous, f16 B n-contiguous, f32 D.
