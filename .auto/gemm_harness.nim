@@ -9,7 +9,7 @@ const
   ## Tile sizes selected per output-grid regime.
   TinyTileM* = 32
   TinyTileN* = 16
-  TinyTileK* = 64
+  TinyTileK* = 128
   TinyWM* = 2
   TinyWN* = 2
   TinyThreads* = TinyWM * TinyWN * 32
