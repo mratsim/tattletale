@@ -45,5 +45,5 @@ template launchSmem*(engine, dDev, aDev, bDev, M, N, K, iters: untyped) =
       dDev, aDev, bDev, M, N, iters, WideThreads)
   else:
     launchOne(engine,
-      blockMma(float32, bfloat16, bfloat16, CompactTileM, CompactTileN, CompactTileK, CompactWM, CompactWN, 2),
+      blockMma(float32, bfloat16, bfloat16, CompactTileM, CompactTileN, CompactTileK, CompactWM, CompactWN, 4),
       dDev, aDev, bDev, M, N, iters, CompactThreads)
