@@ -220,10 +220,10 @@ proc selectBlockTileClass*(M, N, smCount: int): BlockTileClass =
   ## Choose a block tile class from the output grid's device coverage.
   ##
   ## Returns:
-  ##   - `btcWide` when the 128x128 output grid covers at least `smCount` blocks
+  ##   - `btcWide` when the 128x64 output grid covers at least half `smCount` blocks
   ##   - `btcCompact` otherwise, keeping 64x64 parallelism on small grids
-  let wideBlocks = M.ceil_div(128) * N.ceil_div(128)
-  if wideBlocks >= smCount:
+  let wideBlocks = M.ceil_div(128) * N.ceil_div(64)
+  if wideBlocks * 2 >= smCount:
     btcWide
   else:
     btcCompact
