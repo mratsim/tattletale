@@ -5,7 +5,7 @@
 ## Run:
 ##   nim c -r --hints:off --warnings:off \
 ##     --outdir:build/tests --nimcache:nimcache/tests \
-##     workspace/crucible/tests/verify/t_cirv2_addr_space_generics.nim
+##     workspace/crucible/tests/ir/functions/t_cirv2_addr_space_generics.nim
 
 import std/strutils
 import workspace/crucible/src/codegen/ir/cirv2_lang
