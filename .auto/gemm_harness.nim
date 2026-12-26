@@ -6,12 +6,13 @@ import workspace/ceramic/src/kernels/k_tile_gemm_smem
 export int_tuples, layout_algebra, tensors, tile_algebra, ceramic_testutils
 
 const
-  TileM = 32
-  TileN = 32
-  TileK = 16
-  BlockThreads = 32
+  ## Exported tile config
+  TileM* = 32
+  TileN* = 32
+  TileK* = 16
+  BlockThreads* = 32
 
-proc fillInputs[TVa, TVb](aTV: TVa, bTV: TVb, M, N, K: int) =
+proc fillInputs*[TVa, TVb](aTV: TVa, bTV: TVb, M, N, K: int) =
   for m in 0 ..< M:
     for k in 0 ..< K:
       aTV[m, k] = to(float32(1 + (2 * m + 7 * k) mod 13), typeof(aTV[0, 0]))
@@ -19,11 +20,11 @@ proc fillInputs[TVa, TVb](aTV: TVa, bTV: TVb, M, N, K: int) =
     for k in 0 ..< K:
       bTV[n, k] = to(float32(1 + (3 * k + 11 * n) mod 17), typeof(bTV[0, 0]))
 
-proc smemGemmLoop(mma: static TiledMma, D, A, B: distinct TensorView, iters: int) =
+proc smemGemmLoop*(mma: static TiledMma, D, A, B: distinct TensorView, iters: int) =
   for _ in 0 ..< iters:
     matmul_smem(mma, D, A, B)
 
-proc launchSmem(engine: CudaEngine, dDev, aDev, bDev: DeviceMem[runCuda, bfloat16], M, N, K, iters: int) =
+template launchSmem*(engine, dDev, aDev, bDev, M, N, K, iters: untyped) =
   engine.launchDeviceFn smemGemmLoop(
       tiledMma(float32, bfloat16, bfloat16, TileM, TileN, TileK),
       dDev, aDev, bDev, iters) do:

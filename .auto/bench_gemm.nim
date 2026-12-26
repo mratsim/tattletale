@@ -1,5 +1,6 @@
 ## Benchmark staged CUDA GEMM bf16/bf16 and emit METRIC lines.
-import std/[math, monotimes, strutils]
+import std/[algorithm, math, monotimes, strutils, times]
+import workspace/crucible
 import ./gemm_harness
 
 const Sizes = [256, 512, 1024, 2048, 4096]
@@ -37,7 +38,7 @@ proc main() =
       let start = getMonoTime()
       launchSmem(engine, dDev, aDev, bDev, mnk, mnk, mnk, iters)
       let stop = getMonoTime()
-      let dt = float64((stop - start).inNanoseconds)
+      let dt = float64(inNanoseconds(stop - start))
       let flops = 2.0 * mnk.float * mnk.float * mnk.float * iters.float
       samples.add flops / dt / 1e3
     samples.sort()
@@ -50,9 +51,15 @@ proc main() =
     echo "  MNK ", mnk, ": ", rounded3(tflops), " TFLOP/s, ",
       rounded3(pct), "% cuBLAS"
   let gmean = exp(logSum / Sizes.len.float)
+  var minPct = 1.0e9
+  var sumPct = 0.0
+  for r in ratios:
+    if r < minPct:
+      minPct = r
+    sumPct += r
   echo "METRIC tflops_gmean=", rounded3(gmean)
-  echo "METRIC min_pct_cublas=", rounded3(minOf(ratios))
-  echo "METRIC mean_pct_cublas=", rounded3(sum(ratios) / ratios.len.float)
+  echo "METRIC min_pct_cublas=", rounded3(minPct)
+  echo "METRIC mean_pct_cublas=", rounded3(sumPct / ratios.len.float)
   var gmRatio = 0.0
   for r in ratios:
     gmRatio += ln(r)

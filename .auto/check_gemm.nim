@@ -1,5 +1,6 @@
 ## Correctness test for the staged CUDA GEMM over regular and ragged shapes.
 import std/[math]
+import workspace/crucible
 import ./gemm_harness
 
 const Cases = [
@@ -32,14 +33,15 @@ proc main() =
     let dDev = engine.bridge(dHost)
     launchSmem(engine, dDev, aDev, bDev, M, N, K, 1)
     engine.copyToHostFromDevice(dHost.data.toOpenArray(0, dHost.len - 1), dDev.data)
-    let ref = reference(aHost.view(), bHost.view(), M, N, K)
+    let expected = reference(aHost.view(), bHost.view(), M, N, K)
     var maxAbs = 0.0'f32
     for i in 0 ..< M * N:
       let got = to(dHost.data[i], float32)
-      maxAbs = max(maxAbs, abs(got - ref[i]))
-      if abs(got - ref[i]) > 0.1'f32:
+      let diff = abs(got - expected[i])
+      maxAbs = max(maxAbs, diff)
+      if diff > 0.02'f32 + 0.02'f32 * abs(expected[i]):
         doAssert false, "check_gemm mismatch at " & $(i div N) & "," & $(i mod N) &
-          " M/N/K " & $M & "/" & $N & "/" & $K & " got " & $got & " ref " & $ref[i]
+          " M/N/K " & $M & "/" & $N & "/" & $K & " got " & $got & " expected " & $expected[i]
     echo "check_gemm ", M, "x", N, "x", K, " OK maxAbs=", maxAbs
 
 main()

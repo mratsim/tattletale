@@ -1,0 +1,1 @@
+{"type":"config","name":"Optimize staged CUDA GEMM toward 80% of cuBLAS","metricName":"tflops_gmean","metricUnit":"","bestDirection":"higher"}
