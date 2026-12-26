@@ -89,6 +89,8 @@ func `==`*[V: static int](a: Int[V], b: int): bool {.error: "`==` is not defined
 func `==`*[V: static int](a: int, b: Int[V]): bool {.error: "`==` is not defined for Int. If this comparison is intentional, please use `===`".}
 func `==`*[V, U: static int](a: Int[V], b: Int[U]): bool {.error: "`==` is not defined for Int. If this comparison is intentional, please use `===`".}
 
+template constVal*[V: static int](_: Int[V]): int = V
+
 template rank*(t: typedesc[IntOrIntTuple]): static int =
   when t is (int or Int):
     1
@@ -265,6 +267,7 @@ macro evalOnceAs*[V: static int](alias: untyped{nkIdent}, expression: Int[V]): u
     procType = nnkTemplateDef
   )
 
+
 func cmp*(x, y: seq[int]): int =
   ## Lexicographic sequence order
   for i in 0 ..< min(x.len, y.len):
@@ -376,3 +379,131 @@ func getStaticInt*(t: NimNode): int {.compileTime.} =
       DynamicSentinel
   else:
     DynamicSentinel
+
+# ═══════════════════════════════════════════════════════════════════════
+#  F2[V] binary-field stride scalar
+# ═══════════════════════════════════════════════════════════════════════
+#
+# F2[V] is the PyCuTe binary-field stride scalar over GF(2).
+# Addition is XOR and multiplication is carry-less over V bits.
+# A stride scalar lives at type level like Int[V], so layout stride
+# tuples carry swizzle constants without runtime storage.
+# Coordinate products lower to shifts and XOR.
+
+type
+  F2*[V: static int] = object
+    ## Binary-field stride scalar with bit pattern V.
+  F2Val* = object
+    ## Runtime bit pattern produced by evaluating an F2-strided coordinate.
+    val*: int
+
+func clmul*(a, b: int): int {.compileTime.} =
+  ## Carry-less product of two bit patterns over GF(2).
+  result = 0
+  var x = a
+  var y = b
+  while y != 0:
+    if (y and 1) != 0:
+      result = result xor x
+    x = x shl 1
+    y = y shr 1
+
+func f2BitLen*(x: int): int {.compileTime.} =
+  ## Number of significant bits of a nonnegative bit pattern.
+  var v = x
+  result = 0
+  while v != 0:
+    inc result
+    v = v shr 1
+
+func f2DivMod*(a, b: int): (int, int) {.compileTime.} =
+  ## Polynomial long division of bit patterns, PyCuTe `divmod(F2(a), b)`.
+  doAssert b != 0, "F2 divmod by zero"
+  var q = 0
+  var r = a
+  let degB = f2BitLen(b) - 1
+  while r != 0 and f2BitLen(r) - 1 >= degB:
+    let shift = f2BitLen(r) - 1 - degB
+    q = q xor (1 shl shift)
+    r = r xor (b shl shift)
+  (q, r)
+
+template `$`*[V: static int](x: F2[V]): string = "F" & $V
+
+template `===`*[V, U: static int](a: F2[V], b: F2[U]): bool = V == U
+template `===`*[V: static int](a: F2[V], b: int): bool = V == b
+template `===`*[V: static int](a: int, b: F2[V]): bool = a == V
+template `===`*(a, b: F2Val): bool = a.val == b.val
+
+template `+`*[V, U: static int](a: F2[V], b: F2[U]): auto = F2[(V xor U)]()
+template `+`*[V: static int](a: F2[V], b: static int): auto =
+  when b == 0:
+    F2[V]()
+  else:
+    {.error: "F2 addition cannot mix a nonzero Z integer".}
+template `+`*[V: static int](a: static int, b: F2[V]): auto =
+  when a == 0:
+    F2[V]()
+  else:
+    {.error: "F2 addition cannot mix a nonzero Z integer".}
+
+template `-`*[V, U: static int](a: F2[V], b: F2[U]): auto = a + b
+template `-`*[V: static int](a: F2[V]): auto = a
+
+template `*`*[V, U: static int](a: F2[V], b: F2[U]): auto = F2[clmul(V, U)]()
+template `*`*[V: static int](a: F2[V], b: static int): auto = F2[clmul(V, b)]()
+template `*`*[V: static int](a: static int, b: F2[V]): auto = F2[clmul(a, V)]()
+template `*`*[V, U: static int](a: F2[V], b: Int[U]): auto = F2[clmul(V, U)]()
+template `*`*[V, U: static int](a: Int[V], b: F2[U]): auto = F2[clmul(V, U)]()
+template `*`*[V: static int](a: F2[V], b: int): F2Val = F2Val(val: f2MulConst(b, V))
+template `*`*[V: static int](a: int, b: F2[V]): F2Val = F2Val(val: f2MulConst(a, V))
+
+template `+`*(a, b: F2Val): F2Val = F2Val(val: a.val xor b.val)
+template `-`*(a: F2Val): F2Val = a
+template `+`*[V: static int](a: F2[V], b: F2Val): F2Val = F2Val(val: V xor b.val)
+template `+`*[V: static int](a: F2Val, b: F2[V]): F2Val = F2Val(val: a.val xor V)
+template `+`*(a: F2Val, b: int): int = a.val xor b
+template `+`*(a: int, b: F2Val): int = a xor b.val
+
+template f2MulConst*(x: int, c: static int): int =
+  ## Carry-less multiply an integer expression by a static bit pattern.
+  block:
+    let tmp = x
+    var acc = 0
+    staticFor bit, 0, 32:
+      when ((c shr bit) and 1) != 0:
+        acc = acc xor (tmp shl bit)
+    acc
+
+func isF2Ty*(leafTy: NimNode): bool {.compileTime.} =
+  ## True when the type is an F2[V] stride leaf.
+  if leafTy == nil:
+    return false
+  var t = leafTy
+  if t.kind == nnkSym:
+    t = t.getTypeInst
+  if t.kind == nnkBracketExpr and t[0].kind == nnkSym and $t[0] == "typeDesc":
+    t = t[1]
+  t.kind == nnkBracketExpr and t[0].kind == nnkSym and $t[0] == "F2"
+
+func getF2StaticInt*(leafTy: NimNode): int {.compileTime.} =
+  ## Static bit pattern carried by an F2[V] type or constructor node.
+  if not isF2Ty(leafTy):
+    return DynamicSentinel
+  var t = leafTy
+  if t.kind == nnkSym:
+    t = t.getTypeInst
+  if t.kind in {nnkObjConstr, nnkCall} and t.len > 0 and t[0].kind == nnkBracketExpr:
+    t = t[0]
+  if t.kind == nnkBracketExpr and t[0].kind == nnkSym and $t[0] == "typeDesc":
+    t = t[1]
+  if t.kind == nnkBracketExpr and t.len == 2:
+    t[1].getStaticInt()
+  else:
+    DynamicSentinel
+
+
+template abs*[V: static int](x: F2[V]): auto = x
+template toInt*(x: F2Val): int = x.val
+template toInt*[V: static int](x: F2[V]): int = V
+template constVal*[V: static int](_: F2[V]): int = V

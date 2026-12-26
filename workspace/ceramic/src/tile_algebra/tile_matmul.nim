@@ -7,6 +7,7 @@
 
 import workspace/crucible
 import workspace/ceramic/src/layout_algebra
+import workspace/ceramic/src/integer_semi_modules
 import workspace/ceramic/src/hardware/h_mma_configgen
 import workspace/ceramic/src/hardware/h_mma_registry
 import workspace/ceramic/src/hardware/h_mma_properties
@@ -61,11 +62,57 @@ proc tiledMma*[TAcc, TA, TB](
       _: typedesc[TAcc], _: typedesc[TA], _: typedesc[TB],
       MT, NT, KT: static int
     ): TiledMma[TAcc, TA, TB, MT, NT, KT] {.inline.} =
-  const atom = getMmaAtom(TAcc, TA, TB)
+  const atom = TAcc.getMmaAtom(TA, TB)
   when MT mod atom.getM() == 0 and NT mod atom.getN() == 0 and KT mod atom.getK() == 0:
     result = TiledMma[TAcc, TA, TB, MT, NT, KT](atom: atom)
   else:
     {.error: "the tile dimensions are not multiples of the resolved atom's cell dimensions".}
+
+# ═══════════════════════════════════════════════════════════════════════
+#  Block-shaped MMA schedule: warp grid over a block tile
+# ═══════════════════════════════════════════════════════════════════════
+
+type BlockMma*[TAcc, TA, TB; BM, BN, BK, WM, WN, S: static int] = object
+  ## A block-shaped MMA schedule: a WM x WN warp grid covering a (BM, BN)
+  ## output tile over reduction tiles of BK, staged in S shared-memory slots.
+  ##
+  ## - each warp owns a (BM div WM, BN div WN) tile of output values
+  ## - the atom k-step is the resolved atom's K dimension
+  atom*: MmaAtom
+
+proc blockMma*[TAcc, TA, TB](
+      _: typedesc[TAcc], _: typedesc[TA], _: typedesc[TB],
+      BM, BN, BK, WM, WN, S: static int
+    ): BlockMma[TAcc, TA, TB, BM, BN, BK, WM, WN, S] {.inline.} =
+  const atom = TAcc.getMmaAtom(TA, TB)
+  when BM mod WM != 0 or BN mod WN != 0:
+    {.error: "blockMma: block tile dimensions must divide evenly over the warp grid".}
+  when WM <= 0 or WN <= 0 or S < 2:
+    {.error: "blockMma: warp grid dimensions must be positive and S must be at least 2".}
+  when (BM div WM) mod atom.getM() != 0 or (BN div WN) mod atom.getN() != 0:
+    {.error: "blockMma: warp tile dimensions must be multiples of the atom cell".}
+  when BK mod atom.getK() != 0:
+    {.error: "blockMma: block K tile must be a multiple of the atom K".}
+  result = BlockMma[TAcc, TA, TB, BM, BN, BK, WM, WN, S](atom: atom)
+
+template warpTileM*(mma: static BlockMma): int =
+  mma.BM div mma.WM
+
+template warpTileN*(mma: static BlockMma): int =
+  mma.BN div mma.WN
+
+template warpGridLayout*(mma: static BlockMma): untyped =
+  make_layout((Int[mma.WM](), Int[mma.WN]()), (Int[1](), Int[mma.WM]()))
+
+template warpCoord*(mma: static BlockMma, thrID: int): (int, int) =
+  let warpID = thrID div getLaneWidth()
+  let wr = warpID mod mma.WM
+  let wc = warpID div mma.WM
+  (wr, wc)
+
+template warpTileCoord*(mma: static BlockMma, m, n, thrID: int): (int, int) =
+  let (wr, wc) = warpCoord(mma, thrID)
+  (m * mma.WM + wr, n * mma.WN + wc)
 
 # ═══════════════════════════════════════════════════════════════
 #  Per-operand register tiles and thread->value maps
@@ -125,3 +172,60 @@ template getThreadValueMap*(mma: static TiledMma, op: static MmaOperand): untype
                      (when op == opC: mma.NT else: mma.KT))
   toThreadValueMap(compose(make_identity_layout(tileShape), threadMap),
                    tileShape)
+
+template getMmaLayout*(mma: static BlockMma, op: static MmaOperand): untyped =
+  const
+    warpM = mma.BM div mma.WM
+    warpN = mma.BN div mma.WN
+    stepK = mma.atom.getK()
+    vpt = mma.atom.valuesPerThread(op)
+    cellOuter = (when op == opB: mma.atom.getN() else: mma.atom.getM())
+    cellLast = (when op == opC: mma.atom.getN() else: mma.atom.getK())
+    repOuter = (when op == opB: warpN else: warpM) div cellOuter
+    repLast = (when op == opC: warpN else: stepK) div cellLast
+  make_layout((vpt, (repOuter, repLast)))
+
+template getMatmulThreadmap*(mma: static BlockMma, op: static MmaOperand): untyped =
+  const
+    atomMap = mma.atom.getLayout(op)
+    warpM = mma.BM div mma.WM
+    warpN = mma.BN div mma.WN
+    cellOuter = (when op == opB: mma.atom.getN() else: mma.atom.getM())
+    cellLast = (when op == opC: mma.atom.getN() else: mma.atom.getK())
+    repOuter = (when op == opB: warpN else: warpM) div cellOuter
+    repLast = (when op == opC: warpN else: mma.atom.getK()) div cellLast
+    tileOuter = cellOuter * repOuter
+    atomTileFlat = compose(make_layout((cellOuter, cellLast), (1, tileOuter)), atomMap)
+  make_layout((atomTileFlat.shape, (repOuter, repLast)),
+              (atomTileFlat.stride, (cellOuter, tileOuter * cellLast)))
+
+template getThreadValueMap*(mma: static BlockMma, op: static MmaOperand): untyped =
+  const
+    warpM = mma.BM div mma.WM
+    warpN = mma.BN div mma.WN
+    stepK = mma.atom.getK()
+    threadMap = mma.getMatmulThreadmap(op)
+    tileShape = ((when op == opB: warpN else: warpM),
+                 (when op == opC: warpN else: stepK))
+  toThreadValueMap(compose(make_identity_layout(tileShape), threadMap),
+                   tileShape)
+
+# ═══════════════════════════════════════════════════════════════════════
+#  Block tile class selection
+# ═══════════════════════════════════════════════════════════════════════
+
+type BlockTileClass* = enum
+  btcCompact
+  btcWide
+
+proc selectBlockTileClass*(M, N, smCount: int): BlockTileClass =
+  ## Choose a block tile class from the output grid's device coverage.
+  ##
+  ## Returns:
+  ##   - `btcWide` when the 128x64 output grid covers at least half `smCount` blocks
+  ##   - `btcCompact` otherwise, keeping 64x64 parallelism on small grids
+  let wideBlocks = M.ceil_div(128) * N.ceil_div(64)
+  if wideBlocks * 2 >= smCount:
+    btcWide
+  else:
+    btcCompact

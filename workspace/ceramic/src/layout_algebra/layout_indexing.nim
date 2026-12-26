@@ -205,6 +205,14 @@ func inBoundsLeaf(x, s: NimNode): NimNode {.compileTime.} =
   ## `0 <= x and x < s`, both bounds per leaf
   nnkInfix.newTree(bindSym"and", nnkInfix.newTree(bindSym"<=", newLit(0), x), nnkInfix.newTree(bindSym"<", x, s))
 
+func inBoundsValue(leaf, leafTy: NimNode): NimNode {.compileTime.} =
+  ## Static Int leaves become integer literals for direct runtime comparisons
+  if leafTy != nil:
+    let v = leafTy.getStaticInt()
+    if v != DynamicSentinel:
+      return newLit(v)
+  leaf
+
 macro inBoundsImpl(coord, shape: typed): untyped =
   ## Returns true if a coordinate is within bounds of a shape
   var coordStream = TupleStream()
@@ -229,7 +237,7 @@ macro inBoundsImpl(coord, shape: typed): untyped =
       of kLeaf:
         if pending != nil:
           ok = inBoundsJoin(ok, pending)
-        let shapeLeaf = shapeEvent.leaf
+        let shapeLeaf = inBoundsValue(shapeEvent.leaf, shapeEvent.leafTy)
         let oldRemaining = remaining
         pending = inBoundsLeaf(oldRemaining mod shapeLeaf, shapeLeaf)
         pendingFinal = inBoundsLeaf(oldRemaining, shapeLeaf)
@@ -249,7 +257,7 @@ macro inBoundsImpl(coord, shape: typed): untyped =
     if coordEvent.kind == kLeaf and shapeEvent.kind == kOpen:
       # A scalar coord element into a nested dimension, the coord
       # stream holds still until the subtree closes.
-      remaining = coordEvent.leaf
+      remaining = inBoundsValue(coordEvent.leaf, coordEvent.leafTy)
       openDepth = shapeEvent.depth
       pending = nil
       pendingFinal = nil
@@ -258,7 +266,9 @@ macro inBoundsImpl(coord, shape: typed): untyped =
     if shapeEvent.kind != coordEvent.kind:
       error "inBounds: `coord` and `shape` have different structures", shape
     if coordEvent.kind == kLeaf:
-      ok = inBoundsJoin(ok, inBoundsLeaf(coordEvent.leaf, shapeEvent.leaf))
+      ok = inBoundsJoin(ok, inBoundsLeaf(
+        inBoundsValue(coordEvent.leaf, coordEvent.leafTy),
+        inBoundsValue(shapeEvent.leaf, shapeEvent.leafTy)))
   if ok == nil:
     error "inBounds: empty shape", shape
   return ok

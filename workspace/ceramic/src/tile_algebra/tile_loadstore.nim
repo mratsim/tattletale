@@ -5,10 +5,14 @@
 #   * Apache v2 license (license terms in the root directory or at http://www.apache.org/licenses/LICENSE-2.0).
 # at your option. This file may not be copied, modified, or distributed except according to those terms.
 
+import std/macros
+import workspace/crucible
 import workspace/ceramic/src/int_tuples/int_tuples_unsanctioned_helpers
 import workspace/ceramic/src/layout_algebra
 import workspace/macroutils
+import workspace/ceramic/src/integer_semi_modules
 import workspace/ceramic/src/tensors
+import workspace/ceramic/src/hardware/h_mma_configgen
 import ./tile_matmul
 import ./tiles
 
@@ -213,3 +217,158 @@ proc maxCommonVector*[Sh, St](layout: Layout[Sh, St]): int =
     expect = if step: seqLen else: expect
     alive = step
   return seqLen
+
+
+template elementFromBits(bits: uint16, dest: typedesc): untyped =
+  when dest is float16:
+    cast[float16](bits)
+  elif dest is bfloat16:
+    cast[bfloat16](bits)
+  else:
+    cast[dest](bits)
+
+macro cvtPackRaw(instr: static string, a, b: typed): untyped =
+  let rId = newIdentNode("cvtPack")
+  let aId = newIdentNode("cvtA")
+  let bId = newIdentNode("cvtB")
+  var body = newStmtList()
+  body.add newTree(nnkLetSection,
+    newTree(nnkIdentDefs, aId, newEmptyNode(), a),
+    newTree(nnkIdentDefs, bId, newEmptyNode(), b))
+  body.add newTree(nnkVarSection,
+    newTree(nnkIdentDefs, rId, newIdentNode("uint32"), newEmptyNode()))
+  let asmStr = "\"" & instr & " %0, %1, %2;\" : \"=r\"(`cvtPack`) : \"f\"(`cvtA`), \"f\"(`cvtB`)"
+  body.add newTree(nnkAsmStmt, newEmptyNode(), newLit(asmStr))
+  body.add rId
+  result = newTree(nnkBlockExpr, newEmptyNode(), body)
+
+template pack16Pair*(DType: typedesc, lo, hi: float32): uint32 =
+  ## Packs two float32 values into a 16-bit pair register, `lo` in the low half.
+  when DType is bfloat16:
+    cvtPackRaw("cvt.rn.bf16x2.f32", hi, lo)
+  elif DType is float16:
+    cvtPackRaw("cvt.rn.f16x2.f32", hi, lo)
+  else:
+    {.error: "pack16Pair: requires bfloat16 or float16 destination type".}
+
+macro ldmatrixX4(ptrArg: typed): untyped =
+  let addrId = newIdentNode("ldmAddr")
+  let rIds = [newIdentNode("ldmR0"), newIdentNode("ldmR1"),
+              newIdentNode("ldmR2"), newIdentNode("ldmR3")]
+  let asmStr = "\"{ .reg .b64 cvtaTmp; .reg .b32 cvtaDst; cvta.to.shared.u64 cvtaTmp, %4; cvt.u32.u64 cvtaDst, cvtaTmp; ldmatrix.sync.aligned.x4.m8n8.shared.b16 {%0,%1,%2,%3}, [cvtaDst]; }\" : \"=r\"(`ldmR0`), \"=r\"(`ldmR1`), \"=r\"(`ldmR2`), \"=r\"(`ldmR3`) : \"l\"(`ldmAddr`) : \"memory\""
+  var body = newStmtList()
+  body.add newTree(nnkLetSection,
+    newTree(nnkIdentDefs, addrId, newEmptyNode(), ptrArg))
+  for rid in rIds:
+    body.add newTree(nnkVarSection,
+      newTree(nnkIdentDefs, rid, newIdentNode("uint32"), newEmptyNode()))
+  body.add newTree(nnkAsmStmt, newEmptyNode(), newLit(asmStr))
+  body.add newTree(nnkTupleConstr, rIds[0], rIds[1], rIds[2], rIds[3])
+  result = newTree(nnkBlockExpr, newEmptyNode(), body)
+
+macro ldmatrixX2(ptrArg: typed): untyped =
+  let addrId = newIdentNode("ldmAddr")
+  let rIds = [newIdentNode("ldmR0"), newIdentNode("ldmR1")]
+  let asmStr = "\"{ .reg .b64 cvtaTmp; .reg .b32 cvtaDst; cvta.to.shared.u64 cvtaTmp, %2; cvt.u32.u64 cvtaDst, cvtaTmp; ldmatrix.sync.aligned.x2.m8n8.shared.b16 {%0,%1}, [cvtaDst]; }\" : \"=r\"(`ldmR0`), \"=r\"(`ldmR1`) : \"l\"(`ldmAddr`) : \"memory\""
+  var body = newStmtList()
+  body.add newTree(nnkLetSection,
+    newTree(nnkIdentDefs, addrId, newEmptyNode(), ptrArg))
+  for rid in rIds:
+    body.add newTree(nnkVarSection,
+      newTree(nnkIdentDefs, rid, newIdentNode("uint32"), newEmptyNode()))
+  body.add newTree(nnkAsmStmt, newEmptyNode(), newLit(asmStr))
+  body.add newTree(nnkTupleConstr, rIds[0], rIds[1])
+  result = newTree(nnkBlockExpr, newEmptyNode(), body)
+
+template ldsmLaneOffset(src: TensorView, row, col: int): int =
+  when typeof(src.layout.stride[0]) is tuple:
+    when typeof(src.layout.stride[0][0]) is F2:
+      const
+        rowGroup = constVal(src.layout.shape[0][0])
+        rowStride = constVal(src.layout.shape[1])
+        swRowInner = constVal(src.layout.stride[0][0])
+        swRowOuter = constVal(src.layout.stride[0][1])
+        swColStride = constVal(src.layout.stride[1])
+        chunkElems = 16 div sizeof(src.T)
+      when swColStride == 1 and swRowInner == (rowStride xor chunkElems) and swRowOuter == rowGroup * rowStride:
+        (row * rowStride + col) xor ((row mod rowGroup) * chunkElems)
+      else:
+        crd2idx(src.layout, (row, col))
+    else:
+      crd2idx(src.layout, (row, col))
+  else:
+    crd2idx(src.layout, (row, col))
+
+# ═══════════════════════════════════════════════════════════════════════
+#  ldmatrix fragment load
+# ═══════════════════════════════════════════════════════════════════════
+
+template loadLdsm*[T, LD, LS](
+    dst: var Tile[T, LD],
+    src: TensorView[T, LS],
+    mma: static BlockMma,
+    op: static MmaOperand,
+    threadIdx: int,
+    tileID: (int, int)) =
+  ## Load one warp's 16-bit MMA fragment from a staged tensor with `ldmatrix.x4`.
+  ##
+  ## Flow:
+  ##   tileID → stage origin → block line → lane line address → ldmatrix → register tile
+  ##
+  ## Args:
+  ##   - dst: register tile with the operand's warp fragment layout
+  ##   - src: staged operand view, static shape `(lines, cols)`, K stride 1
+  ##   - mma, op: schedule and operand role select the lane line map
+  ##   - threadIdx, tileID: lane id in `[0, 32)`, `(warpLine, kStep)` tile selection
+  ##
+  ## Precondition:
+  ##   - CUDA target with 16-bit `T` and an 8x8x16 atom
+  ##   - warp size is a multiple of 16, block K is the atom K = 16
+  ##   - the staged layout is K-contiguous with a 16-byte aligned line stride
+  when crucibleCompileTarget == ctCuda and (T is float16 or T is bfloat16):
+    const
+      stepK = mma.atom.getK()
+      warpRows = (when op == opA: mma.BM div mma.WM else: mma.BN div mma.WN)
+    when stepK != 16:
+      {.error: "loadLdsm: 16-bit warp fragments require atom K 16".}
+    when op == opB and warpRows == 8:
+      let
+        t0 = threadIdx mod 8
+        t1 = (threadIdx div 8) mod 2
+        row = tileID[0] * warpRows + t0
+        col = tileID[1] * stepK + 8 * t1
+      let offset = ldsmLaneOffset(src, row, col)
+      let rowPtr = addr src.data[src.offset + offset]
+      let regs = ldmatrixX2(rowPtr)
+      dst.data[0] = elementFromBits(uint16(regs[0] and 0xffff'u32), T)
+      dst.data[1] = elementFromBits(uint16(regs[0] shr 16), T)
+      dst.data[2] = elementFromBits(uint16(regs[1] and 0xffff'u32), T)
+      dst.data[3] = elementFromBits(uint16(regs[1] shr 16), T)
+    else:
+      when warpRows mod 16 != 0:
+        {.error: "loadLdsm: 16-bit warp fragments require warp rows a multiple of 16".}
+      const blocks = warpRows div 16
+      let
+        t0 = threadIdx mod 8
+        t1 = (threadIdx div 8) mod 2
+        t2 = threadIdx div 16
+      let
+        laneRow = when op == opA: t0 + 8 * t1 else: t0 + 8 * t2
+        laneCol = when op == opA: 8 * t2 else: 8 * t1
+      for blk in 0 ..< blocks:
+        let row = tileID[0] * warpRows + blk * 16 + laneRow
+        let col = tileID[1] * stepK + laneCol
+        let offset = ldsmLaneOffset(src, row, col)
+        let rowPtr = addr src.data[src.offset + offset]
+        let regs = ldmatrixX4(rowPtr)
+        let base = blk * 8
+        dst.data[base + 0] = elementFromBits(uint16(regs[0] and 0xffff'u32), T)
+        dst.data[base + 1] = elementFromBits(uint16(regs[0] shr 16), T)
+        dst.data[base + 2] = elementFromBits(uint16(regs[1] and 0xffff'u32), T)
+        dst.data[base + 3] = elementFromBits(uint16(regs[1] shr 16), T)
+        dst.data[base + 4] = elementFromBits(uint16(regs[2] and 0xffff'u32), T)
+        dst.data[base + 5] = elementFromBits(uint16(regs[2] shr 16), T)
+        dst.data[base + 6] = elementFromBits(uint16(regs[3] and 0xffff'u32), T)
+        dst.data[base + 7] = elementFromBits(uint16(regs[3] shr 16), T)
+  else:
+    dst.load(src, mma.getThreadValueMap(op), threadIdx, tileID)
