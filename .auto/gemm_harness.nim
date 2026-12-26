@@ -25,10 +25,10 @@ const
   CompactWM* = 4
   CompactWN* = 2
   CompactThreads* = CompactWM * CompactWN * 32
-  WideTileM* = 128
-  WideTileN* = 64
+  WideTileM* = 64
+  WideTileN* = 128
   WideTileK* = 64
-  WideWM* = 8
+  WideWM* = 4
   WideWN* = 2
   WideThreads* = WideWM * WideWN * 32
   TargetSmCount* = 188
@@ -52,7 +52,7 @@ template launchOne(engine, mma, dDev, aDev, bDev, M, N, iters: untyped, threads:
 
 template launchSmem*(engine, dDev, aDev, bDev, M, N, K, iters: untyped) =
   if selectBlockTileClass(M, N, TargetSmCount) == btcWide:
-    if ceil_div(M, 128) * ceil_div(N, 64) < TargetSmCount:
+    if ceil_div(M, WideTileM) * ceil_div(N, WideTileN) < TargetSmCount:
       launchOne(engine,
         blockMma(float32, bfloat16, bfloat16, MediumTileM, MediumTileN, MediumTileK, MediumWM, MediumWN, 2),
         dDev, aDev, bDev, M, N, iters, MediumThreads)
