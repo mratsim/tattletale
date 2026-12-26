@@ -118,6 +118,9 @@ func copyFrom*[T, LD, LS](
     copyElementwise(dst, src)
 
 
+## TODO: Select the copy atom and vector width from layout alignment and handle
+## partial tails like Cutlass copy_if, using 16B zfill when aligned or a smaller
+## or universal atom otherwise. Move the fallback out of `pipeline/copy.nim`.
 func copyFromIfAsync*[T, LDA, LDB, LP](
     dst: var TensorView[T, LDB],
     src: TensorView[T, LDA],
