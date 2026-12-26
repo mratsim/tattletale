@@ -7,7 +7,7 @@
 ##     --outdir:build/tests --nimcache:nimcache/tests \
 ##     workspace/crucible/tests/verify/t_cirv2_addr_space_frontend_gate.nim
 
-import std/macros
+import std/[macros, strutils]
 import workspace/crucible/src/codegen/ir/cirv2_lang
 import workspace/crucible/src/codegen/passes/pass_helpers
 import workspace/crucible/src/codegen/frontend/nim_to_crucible
@@ -19,7 +19,6 @@ import workspace/crucible/src/codegen/backends/backends_api
 template global() {.pragma.}
 template inline() {.pragma.}
 template smem() {.pragma.}
-template const_mem() {.pragma.}
 
 type
   Layout*[Sh, St] = object
@@ -36,20 +35,16 @@ template make_layout(sh: typed, st: typed): Layout =
 
 template getLayout(tv: TensorView): untyped =
   tv.layout
-
 template make_view[T, L](pD: ptr UncheckedArray[T] or ptr T, l: L, elementOffset: int = 0): TensorView[T, L] =
   TensorView[T, L](data: cast[ptr UncheckedArray[T]](pD),
     offset: elementOffset, layout: l)
 
 func getOffset(tv: TensorView): int {.inline.} =
   tv.offset
-
 func logical_divide_view(t: TensorView, tiler: Layout): auto {.inline.} =
   make_view(addr t.data[0], t.getLayout(), t.getOffset())
-
 template sliceView(t: TensorView, i: int): untyped =
   make_view(addr t.data[0], t.getLayout(), t.getOffset() + i)
-
 template `[]`(tv: TensorView, i: int): untyped =
   tv.data[tv.offset + i]
 
@@ -72,13 +67,14 @@ proc kernelAssign(A: ptr UncheckedArray[uint32], dst: ptr UncheckedArray[float32
   let aSlice = sliceView(aStage, 0)
   var later: TensorView[uint32, Layout[typeof((2, 4)), typeof((4, 1))]]
   later = logical_divide_view(aSlice, make_layout((2, 2), (2, 1)))
-  dst[0] = float32(later.offset)
+  dst[0] = float32(later.offset) + float32(paddedLoad(later, 1, 0'u32))
 
 proc checkCall(callee: CirExpr, args: seq[CirExpr]) =
-  if callee.kind != eSym or callee.builtin or callee.typ == nil or callee.typ.kind != ctProc:
+  if callee.kind != eSym or callee.builtin:
     return
-  doAssert args.len == callee.typ.params.len,
-    "call to " & callee.name & " passes " & $args.len & " arguments for " & $callee.typ.params.len & " formals"
+  doAssert callee.typ != nil, "call to " & callee.name & " has no callee type"
+  doAssert callee.typ.kind == ctProc, "call to " & callee.name & " callee type is not a proc"
+  doAssert args.len == callee.typ.params.len, "call to " & callee.name & " passes " & $args.len & " of " & $callee.typ.params.len & " args"
   for i in 0 ..< args.len:
     doAssert sameType(args[i].getExprType(), callee.typ.params[i]),
       "call to " & callee.name & " arg " & $i & " type diverges from its formal"
@@ -93,8 +89,7 @@ proc checkProcConsistency(fn: CirProc) =
       if s.init != nil:
         let it = s.init.getExprType()
         doAssert it != nil, "var " & s.name & " in " & fn.name & " has an untyped initializer"
-        doAssert sameType(s.declType, it),
-          "var " & s.name & " in " & fn.name & " declType diverges from its initializer"
+        doAssert sameType(s.declType, it), s.name & " in " & fn.name & " declType diverges from initializer"
     of sAsgn:
       doAssert sameType(s.lhs.getExprType(), s.rhs.getExprType()),
         "assignment in " & fn.name & " lhs type diverges from its rhs"
@@ -102,10 +97,6 @@ proc checkProcConsistency(fn: CirProc) =
       checkCall(s.callCallee, s.callArgs)
     else: discard
   fn.body.walkStmts(onStmt, onExpr)
-
-proc checkModuleConsistency(m: CirModule) =
-  for i in 0 ..< m.procs.len:
-    checkProcConsistency(m.procs[i])
 
 macro checkCudaSource(p: typed): untyped =
   let impl = if p.kind == nnkProcDef: p else: p.getImpl()
@@ -115,14 +106,15 @@ macro checkCudaSource(p: typed): untyped =
   var reg = PassRegistry()
   reg.registerGpuPasses(cgCuda)
   reg.runPasses(m)
-  checkModuleConsistency(m)
+  for fn in m.procs:
+    checkProcConsistency(fn)
   result = newLit(codegenSource(m, cgCuda))
 
 proc runTest() =
   let source = checkCudaSource(kernel)
-  doAssert source.len > 0, "the CUDA printer returns empty source"
   let assignSource = checkCudaSource(kernelAssign)
-  doAssert assignSource.len > 0, "the CUDA printer returns empty source for the assignment kernel"
+  doAssert source.len > 0 and assignSource.len > 0, "the CUDA printer returns empty source"
+  doAssert assignSource.count("logical_divide_view_") >= 2, "printed CUDA source emits the specialized callee"
 
 when isMainModule:
   runTest()
