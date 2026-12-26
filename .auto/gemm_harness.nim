@@ -8,10 +8,10 @@ export int_tuples, layout_algebra, tensors, tile_algebra, ceramic_testutils
 const
   ## Tile sizes selected per output-grid regime.
   CompactTileM* = 32
-  CompactTileN* = 64
+  CompactTileN* = 32
   CompactTileK* = 64
   CompactWM* = 2
-  CompactWN* = 4
+  CompactWN* = 2
   CompactThreads* = CompactWM * CompactWN * 32
   WideTileM* = 128
   WideTileN* = 64
