@@ -31,6 +31,12 @@ const
   WideWM* = 4
   WideWN* = 2
   WideThreads* = WideWM * WideWN * 32
+  LargeTileM* = 128
+  LargeTileN* = 128
+  LargeTileK* = 64
+  LargeWM* = 2
+  LargeWN* = 2
+  LargeThreads* = LargeWM * LargeWN * 32
   TargetSmCount* = 188
 
 proc fillInputs*[TVa, TVb](aTV: TVa, bTV: TVb, M, N, K: int) =
@@ -52,7 +58,11 @@ template launchOne(engine, mma, dDev, aDev, bDev, M, N, iters: untyped, threads:
 
 template launchSmem*(engine, dDev, aDev, bDev, M, N, K, iters: untyped) =
   if selectBlockTileClass(M, N, TargetSmCount) == btcWide:
-    if ceil_div(M, WideTileM) * ceil_div(N, WideTileN) < TargetSmCount:
+    if ceil_div(M, LargeTileM) * ceil_div(N, LargeTileN) >= 4 * TargetSmCount:
+      launchOne(engine,
+        blockMma(float32, bfloat16, bfloat16, LargeTileM, LargeTileN, LargeTileK, LargeWM, LargeWN, 2),
+        dDev, aDev, bDev, M, N, iters, LargeThreads)
+    elif ceil_div(M, WideTileM) * ceil_div(N, WideTileN) < TargetSmCount:
       launchOne(engine,
         blockMma(float32, bfloat16, bfloat16, MediumTileM, MediumTileN, MediumTileK, MediumWM, MediumWN, 2),
         dDev, aDev, bDev, M, N, iters, MediumThreads)
