@@ -8,10 +8,10 @@ export int_tuples, layout_algebra, tensors, tile_algebra, ceramic_testutils
 const
   ## Tile sizes selected per output-grid regime.
   TinyTileM* = 32
-  TinyTileN* = 32
+  TinyTileN* = 16
   TinyTileK* = 64
   TinyWM* = 2
-  TinyWN* = 4
+  TinyWN* = 2
   TinyThreads* = TinyWM * TinyWN * 32
   CompactTileM* = 32
   CompactTileN* = 32

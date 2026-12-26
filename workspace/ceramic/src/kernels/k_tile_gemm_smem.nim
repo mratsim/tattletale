@@ -13,6 +13,7 @@
 ##   `stageView`, with `Tile.load` consumption over `aStage(slot, _, _)`
 
 import workspace/crucible
+import workspace/macroutils
 import workspace/ceramic/src/int_tuples
 import workspace/ceramic/src/layout_algebra
 import workspace/ceramic/src/tensors
@@ -168,14 +169,32 @@ proc gemm_smem*[TAcc, TA, TB, BM, BN, BK, WM, WN, S](
         aStage.copy(slot, A, (m, k))
         bStage.copy(slot, B, (n, k))
       loop:
-        var rA: tile(TA, aLayout)
-        var rB: tile(TB, bLayout)
         let aSlot = aStage(slot, _, _)
         let bSlot = bStage(slot, _, _)
-        for kStep in 0 ..< kSteps:
-          rA.loadLdsm(aSlot, mma, opA, laneID, (wr, kStep))
-          rB.loadLdsm(bSlot, mma, opB, laneID, (wc, kStep))
-          mma.atom.gemm_tile(rD, rA, rB, rD)
+        when warpN == 8:
+          var rA0, rA1: tile(TA, aLayout)
+          var rB0, rB1: tile(TB, bLayout)
+          rA0.loadLdsm(aSlot, mma, opA, laneID, (wr, 0))
+          rB0.loadLdsm(bSlot, mma, opB, laneID, (wc, 0))
+          staticFor kStep, 0, kSteps:
+            when kStep + 1 < kSteps:
+              when (kStep and 1) == 0:
+                rA1.loadLdsm(aSlot, mma, opA, laneID, (wr, kStep + 1))
+                rB1.loadLdsm(bSlot, mma, opB, laneID, (wc, kStep + 1))
+              else:
+                rA0.loadLdsm(aSlot, mma, opA, laneID, (wr, kStep + 1))
+                rB0.loadLdsm(bSlot, mma, opB, laneID, (wc, kStep + 1))
+            when (kStep and 1) == 0:
+              mma.atom.gemm_tile(rD, rA0, rB0, rD)
+            else:
+              mma.atom.gemm_tile(rD, rA1, rB1, rD)
+        else:
+          var rA: tile(TA, aLayout)
+          var rB: tile(TB, bLayout)
+          for kStep in 0 ..< kSteps:
+            rA.loadLdsm(aSlot, mma, opA, laneID, (wr, kStep))
+            rB.loadLdsm(bSlot, mma, opB, laneID, (wc, kStep))
+            mma.atom.gemm_tile(rD, rA, rB, rD)
       epilogue:
         if alpha != 1.0'f32:
           for i in 0 ..< cLayout.size():
