@@ -11,7 +11,7 @@ const
   CompactTileN* = 64
   CompactTileK* = 64
   WideTileM* = 128
-  WideTileN* = 128
+  WideTileN* = 64
   WideTileK* = 64
   BlockThreads* = 512
   TargetSmCount* = 188

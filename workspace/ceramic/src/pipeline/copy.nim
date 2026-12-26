@@ -29,7 +29,7 @@ template stageWordCount*(T: typedesc, S, TM, TK: static int, pad: static int = 0
   ## Words for a staged ring plus alignment slack
   S * TM * (TK + pad) * sizeof(T) div 4 + 8
 
-template stageView*(T: typedesc, S, TM, TK: static int, words: ptr uint32 or ptr UncheckedArray[uint32], pad: static int = 0): untyped =
+template stageView*(T: typedesc, S, TM, TK: static int, words: ptr uint32 or ptr UncheckedArray[uint32], pad: static int = 0, swizzle: static bool = false): untyped =
   ## Staged tensor view over word-backed `{.smem.}` storage.
   ##
   ## Args:
@@ -39,22 +39,50 @@ template stageView*(T: typedesc, S, TM, TK: static int, words: ptr uint32 or ptr
   ##     `stageWordCount(T, S, TM, TK, pad)` words
   ##   - pad: elements of stage-line padding, keeping every line start
   ##     on the 16-byte copy and register-load alignment
+  ##   - swizzle: XOR bank swizzle over a compact power-of-two tile, using
+  ##     F2 strides and ignoring `pad`
   ##
   ## Aligns the array base to 16 bytes. Returns a `TensorView` whose offset
   ## is 0 and shape is `(S, TM, TK)` with stride `(TM * (TK + pad), TK + pad, 1)`.
+  ## `swizzle` sets the per-slot stride to the F2 swizzle layout over a compact tile.
   ## Slot selection uses `aStage(slot, _, _)`.
   block:
-    const
-      rowStride = TK + pad
-      layout = make_layout(
-        (Int[S](), Int[TM](), Int[TK]()),
-        (Int[TM * rowStride](), Int[rowStride](), Int[1]()))
-    static:
-      doAssert rowStride > 0, "stageView: padded row stride must be positive"
-      doAssert (rowStride * sizeof(T)) mod 16 == 0,
-        "stageView: padded row stride must keep 16-byte copy alignment"
-      doAssert (TM * rowStride * sizeof(T)) mod 16 == 0,
-        "stageView: slot stride must keep 16-byte copy alignment"
+    when swizzle:
+      const
+        rowGroup = 8
+        chunkElems = 16 div sizeof(T)
+        rowInnerStride = TK xor chunkElems
+        rowOuterStride = rowGroup * TK
+        stageElems = TM * TK
+        layout = make_layout(
+          (Int[S](), (Int[rowGroup](), Int[TM div rowGroup]()), Int[TK]()),
+          (F2[stageElems](),
+           (F2[rowInnerStride](), F2[rowOuterStride]()),
+           F2[1]()))
+      static:
+        doAssert sizeof(T) == 2, "stageView: swizzle supports 16-bit elements"
+        doAssert TM >= rowGroup and TM mod rowGroup == 0,
+          "stageView: swizzle tile M must be a multiple of the row group"
+        doAssert TK >= 64 and (TK and (TK - 1)) == 0,
+          "stageView: swizzle tile K must be a power of two of at least 64"
+        doAssert (TM and (TM - 1)) == 0,
+          "stageView: swizzle tile M must be a power of two"
+        doAssert (TK * sizeof(T)) mod 16 == 0,
+          "stageView: swizzle row stride must keep 16-byte copy alignment"
+        doAssert (stageElems * sizeof(T)) mod 16 == 0,
+          "stageView: swizzle slot stride must keep 16-byte copy alignment"
+    else:
+      const
+        rowStride = TK + pad
+        layout = make_layout(
+          (Int[S](), Int[TM](), Int[TK]()),
+          (Int[TM * rowStride](), Int[rowStride](), Int[1]()))
+      static:
+        doAssert rowStride > 0, "stageView: padded row stride must be positive"
+        doAssert (rowStride * sizeof(T)) mod 16 == 0,
+          "stageView: padded row stride must keep 16-byte copy alignment"
+        doAssert (TM * rowStride * sizeof(T)) mod 16 == 0,
+          "stageView: slot stride must keep 16-byte copy alignment"
     let alignedWords =
       cast[ptr UncheckedArray[uint32]]((cast[uint64](words) + 15'u64) and not 15'u64)
     TensorView[T, typeof(layout)](
@@ -62,9 +90,17 @@ template stageView*(T: typedesc, S, TM, TK: static int, words: ptr uint32 or ptr
 
 type StagedGeometry = object
   tileM, tileK, slotStride, rowStride, srcRank: int
+  swizzled: bool
+  rowGroup, swRowInner, swRowOuter, swColStride: int
 
-proc stagedTypeInfo(ty: NimNode, heads: openArray[string], what: string):
-    tuple[elem: NimNode, shape, stride: seq[int]] {.compileTime.} =
+type DestinationGeometry = object
+  elem: NimNode
+  tileM, tileK, slotStride, rowStride: int
+  swizzled: bool
+  rowGroup, swRowInner, swRowOuter, swColStride: int
+
+proc stageLayoutTypes(ty: NimNode, heads: openArray[string], what: string):
+    tuple[elem, layoutTy: NimNode] {.compileTime.} =
   var t = ty
   while t.kind in {nnkVarTy, nnkStaticTy, nnkRefTy}:
     t = t[0]
@@ -78,7 +114,12 @@ proc stagedTypeInfo(ty: NimNode, heads: openArray[string], what: string):
   let layoutTy = t[2]
   if layoutTy.kind != nnkBracketExpr or layoutTy.len != 3:
     error("copy: " & what & " needs a Layout[...] type " & ty.repr)
-  result.elem = t[1]
+  result = (t[1], layoutTy)
+
+proc stagedTypeInfo(ty: NimNode, heads: openArray[string], what: string):
+    tuple[elem: NimNode, shape, stride: seq[int]] {.compileTime.} =
+  let (elem, layoutTy) = stageLayoutTypes(ty, heads, what)
+  result.elem = elem
   result.shape = toSeqStaticInts(layoutTy[1])
   result.stride = toSeqStaticInts(layoutTy[2])
 
@@ -103,12 +144,32 @@ proc describeLayout(shape, stride: seq[int]): string {.compileTime.} =
     st.add leaf(v)
   "(" & sh.join(", ") & "):(" & st.join(", ") & ")"
 
-proc destinationGeometry(dst: NimNode):
-    tuple[elem: NimNode, shape, stride: seq[int]] {.compileTime.} =
-  let (dstElem, dstShapeRaw, dstStrideRaw) = stagedTypeInfo(dst.getTypeInst(),
-    ["Tile", "TensorOwned", "TensorView"], "destination")
-  var shape = dstShapeRaw
-  var stride = dstStrideRaw
+proc swizzledDestination(dst: NimNode, elem: NimNode, shape, strideVals: seq[int], leafCount: int): DestinationGeometry {.compileTime.} =
+  if shape.len != 4 or leafCount != 4 or
+      DynamicSentinel in shape or DynamicSentinel in strideVals:
+    error("copy: swizzled destination needs static layout extents", dst)
+  let
+    stages = shape[0]
+    rowGroup = shape[1]
+    rowCount = shape[2]
+    tileK = shape[3]
+    tileM = rowGroup * rowCount
+    slotStride = strideVals[0]
+  if stages <= 0 or rowGroup <= 0 or rowCount <= 0 or tileK <= 0:
+    error("copy: swizzled destination shape needs positive extents", dst)
+  if slotStride != tileM * tileK or (slotStride and (slotStride - 1)) != 0:
+    error("copy: swizzled destination slot stride must equal a power-of-two tile size", dst)
+  if strideVals[3] != 1:
+    error("copy: swizzled destination K stride must be F2[1]", dst)
+  DestinationGeometry(
+    elem: elem, tileM: tileM, tileK: tileK,
+    slotStride: slotStride, rowStride: tileK,
+    swizzled: true, rowGroup: rowGroup,
+    swRowInner: strideVals[1], swRowOuter: strideVals[2], swColStride: strideVals[3])
+
+proc linearDestination(dst: NimNode, elem: NimNode, shape, strideVals: seq[int]): DestinationGeometry {.compileTime.} =
+  var shape = shape
+  var stride = strideVals
   decodeStageView(shape, stride)
   if shape.len != 3 or stride.len != 3 or
       DynamicSentinel in shape or DynamicSentinel in stride:
@@ -119,19 +180,50 @@ proc destinationGeometry(dst: NimNode):
     error("copy: destination K stride must be 1", dst)
   if stride[0] <= 0 or stride[1] <= 0:
     error("copy: destination strides must be positive", dst)
-  result = (dstElem, shape, stride)
+  DestinationGeometry(
+    elem: elem, tileM: shape[1], tileK: shape[2],
+    slotStride: stride[0], rowStride: stride[1], swizzled: false)
+
+proc destinationGeometry(dst: NimNode): DestinationGeometry {.compileTime.} =
+  let (dstElem, layoutTy) = stageLayoutTypes(dst.getTypeInst(),
+    ["Tile", "TensorOwned", "TensorView"], "destination")
+  let shapeTy = layoutTy[1]
+  let strideTy = layoutTy[2]
+  var shape = toSeqStaticInts(shapeTy)
+  var strideVals: seq[int] = @[]
+  var allF2 = true
+  var anyF2 = false
+  var leafCount = 0
+  for ev in strideTy.tupleStream():
+    if ev.kind == kLeaf:
+      inc leafCount
+      if ev.leafTy.isF2Ty():
+        anyF2 = true
+        strideVals.add ev.leafTy.getF2StaticInt()
+      else:
+        allF2 = false
+        strideVals.add ev.leafTy.getStaticInt()
+  if anyF2:
+    if not allF2:
+      error("copy: destination cannot mix F2 and integer strides", dst)
+    result = swizzledDestination(dst, dstElem, shape, strideVals, leafCount)
+  else:
+    result = linearDestination(dst, dstElem, shape, strideVals)
 
 proc stagedGeometry(dst, src: NimNode): StagedGeometry {.compileTime.} =
-  let (dstElem, shape, stride) = destinationGeometry(dst)
+  let dstGeom = destinationGeometry(dst)
   let (srcElem, srcShape, srcStride) = stagedTypeInfo(src.getTypeInst(),
     ["TensorView"], "source")
-  if not dstElem.sameType(srcElem):
+  if not dstGeom.elem.sameType(srcElem):
     error("copy: source and destination element types must match", dst)
   if srcShape.len < 2 or srcShape.len != srcStride.len:
     error("copy: source view needs rank 2 or more", dst)
-  result = StagedGeometry(tileM: shape[1], tileK: shape[2],
-    slotStride: stride[0], rowStride: stride[1], srcRank: srcShape.len)
-
+  result = StagedGeometry(
+    tileM: dstGeom.tileM, tileK: dstGeom.tileK,
+    slotStride: dstGeom.slotStride, rowStride: dstGeom.rowStride,
+    srcRank: srcShape.len, swizzled: dstGeom.swizzled,
+    rowGroup: dstGeom.rowGroup, swRowInner: dstGeom.swRowInner,
+    swRowOuter: dstGeom.swRowOuter, swColStride: dstGeom.swColStride)
 
 macro validateStageCount(dst: typed, stages: static int): untyped =
   let (_, shapeRaw, strideRaw) = stagedTypeInfo(dst.getTypeInst(),
@@ -139,7 +231,7 @@ macro validateStageCount(dst: typed, stages: static int): untyped =
   var shape = shapeRaw
   var stride = strideRaw
   decodeStageView(shape, stride)
-  if shape.len != 3 or DynamicSentinel in shape:
+  if shape.len notin {3, 4} or DynamicSentinel in shape:
     failPipeline("staged destination " & dst.repr &
       " must have a static rank-3 layout (S, TM, TK), got " &
       describeLayout(shape, stride), dst)
@@ -151,7 +243,8 @@ macro validateStageCount(dst: typed, stages: static int): untyped =
 
 proc stagedCopyImpl[T, LD, LS](
     dstSlot: TensorView[T, LD], src: TensorView[T, LS], crd: (int, int),
-    tileM, tileK, rowStride, slotStride, srcRank: static int) =
+    tileM, tileK, rowStride, slotStride, srcRank: static int,
+    swizzled: static bool, rowGroup, swRowInner, swRowOuter, swColStride: static int) =
   const
     elemBytes = sizeof(T)
     chunkElems = 16 div elemBytes
@@ -166,6 +259,11 @@ proc stagedCopyImpl[T, LD, LS](
       "copy: staged row stride is not 16-byte aligned"
     doAssert (slotStride * elemBytes) mod 16 == 0,
       "copy: staged slot stride is not 16-byte aligned"
+    when swizzled:
+      doAssert rowGroup > 0 and tileM mod rowGroup == 0,
+        "copy: swizzled row group must divide the staged tile M"
+      doAssert (rowStride and (rowStride - 1)) == 0,
+        "copy: swizzled row stride must be a power of two"
   let
     tid = getLocalThreadID()
     copyThreads = when crucibleCompileTarget == ctCuda:
@@ -199,7 +297,15 @@ proc stagedCopyImpl[T, LD, LS](
     let
       kc = c mod chunksPerRow
       rc = c div chunksPerRow
-      elemOff = rc * rowStride + kc * chunkElems
+      kLocal = kc * chunkElems
+      elemOff = when swizzled:
+        let ri = rc mod rowGroup
+        let ro = rc div rowGroup
+        f2MulConst(ri, swRowInner) xor
+          f2MulConst(ro, swRowOuter) xor
+          f2MulConst(kLocal, swColStride)
+      else:
+        rc * rowStride + kLocal
       row = rowOrigin + rc
       kStart = kOrigin + kc * chunkElems
       rowIn = row < rowBound
@@ -253,6 +359,11 @@ macro copy*(dst: typed, slot: untyped, src: typed, tileCrd: untyped): untyped =
   let rowStride = newLit(g.rowStride)
   let slotStride = newLit(g.slotStride)
   let srcRank = newLit(g.srcRank)
+  let swizzled = newLit(g.swizzled)
+  let rowGroup = newLit(g.rowGroup)
+  let swRowInner = newLit(g.swRowInner)
+  let swRowOuter = newLit(g.swRowOuter)
+  let swColStride = newLit(g.swColStride)
   result = quote do:
     block:
       when declared(pipelineHeaderStages):
@@ -261,4 +372,5 @@ macro copy*(dst: typed, slot: untyped, src: typed, tileCrd: untyped): untyped =
       let crdVal = `tileCrd`
       let dstSlot = `dst`(slotVal, _, _)
       let srcView = `src`
-      `implSym`(dstSlot, srcView, crdVal, `tileM`, `tileK`, `rowStride`, `slotStride`, `srcRank`)
+      `implSym`(dstSlot, srcView, crdVal, `tileM`, `tileK`, `rowStride`, `slotStride`, `srcRank`,
+        `swizzled`, `rowGroup`, `swRowInner`, `swRowOuter`, `swColStride`)

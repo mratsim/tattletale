@@ -7,7 +7,8 @@ const Cases = [
   (M: 32, N: 32, K: 16),
   (M: 65, N: 37, K: 49),
   (M: 128, N: 128, K: 64),
-  (M: 256, N: 192, K: 128)]
+  (M: 256, N: 192, K: 128),
+  (M: 2048, N: 2048, K: 16)]
 
 proc reference(a, b: distinct TensorView, M, N, K: int): seq[float32] =
   result = newSeq[float32](M * N)

@@ -275,18 +275,17 @@ template loadLdsm*[T, LD, LS](
     when stepK != 16 or warpRows mod 16 != 0:
       {.error: "loadLdsm: 16-bit warp fragments require atom K 16 and warp rows a multiple of 16".}
     let
-      laneLayout = when op == opA:
-        make_layout((Int[8](), Int[2](), Int[2]()),
-          (src.layout.stride[0], src.layout.stride[0] * Int[8](), Int[8]()))
-      else:
-        make_layout((Int[8](), Int[2](), Int[2]()),
-          (src.layout.stride[0], Int[8](), src.layout.stride[0] * Int[8]()))
-      laneOffset = crd2idx(laneLayout, threadIdx)
-      tileOffset = crd2idx(src.layout,
-        (tileID[0] * warpRows, tileID[1] * stepK))
+      t0 = threadIdx mod 8
+      t1 = (threadIdx div 8) mod 2
+      t2 = threadIdx div 16
+    let
+      laneRow = when op == opA: t0 + 8 * t1 else: t0 + 8 * t2
+      laneCol = when op == opA: 8 * t2 else: 8 * t1
     for blk in 0 ..< blocks:
-      let blockOffset = crd2idx(src.layout, (blk * 16, 0))
-      let rowPtr = addr src.data[src.offset + tileOffset + blockOffset + laneOffset]
+      let row = tileID[0] * warpRows + blk * 16 + laneRow
+      let col = tileID[1] * stepK + laneCol
+      let offset = crd2idx(src.layout, (row, col))
+      let rowPtr = addr src.data[src.offset + offset]
       let regs = ldmatrixX4(rowPtr)
       let base = blk * 8
       dst.data[base + 0] = elementFromBits(uint16(regs[0] and 0xffff'u32), T)

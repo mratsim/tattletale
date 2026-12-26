@@ -129,8 +129,9 @@ proc gemm_smem*[TAcc, TA, TB, BM, BN, BK, WM, WN, S](
     warpM = BM div WM
     warpN = BN div WN
     kSteps = BK div stepK
-    padA = 16 div sizeof(TA)
-    padB = 16 div sizeof(TB)
+    useSwizzle = sizeof(TA) == 2 and sizeof(TB) == 2
+    padA = if useSwizzle: 0 else: 16 div sizeof(TA)
+    padB = if useSwizzle: 0 else: 16 div sizeof(TB)
     tvmA = mma.getThreadValueMap(opA)
     tvmB = mma.getThreadValueMap(opB)
     tvmC = mma.getThreadValueMap(opC)
@@ -145,8 +146,8 @@ proc gemm_smem*[TAcc, TA, TB, BM, BN, BK, WM, WN, S](
     bWords {.smem.}: array[bWordCount, uint32]
 
   let
-    aStage = stageView(TA, S, BM, BK, addr aWords[0], padA)
-    bStage = stageView(TB, S, BN, BK, addr bWords[0], padB)
+    aStage = stageView(TA, S, BM, BK, addr aWords[0], padA, swizzle = useSwizzle)
+    bStage = stageView(TB, S, BN, BK, addr bWords[0], padB, swizzle = useSwizzle)
     thrID = getLocalThreadID()
     laneID = thrID mod getLaneWidth()
     (wr, wc) = warpCoord(mma, thrID)
