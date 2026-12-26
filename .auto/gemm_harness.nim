@@ -36,7 +36,7 @@ template launchOne(engine, mma, dDev, aDev, bDev, M, N, iters: untyped) =
 template launchSmem*(engine, dDev, aDev, bDev, M, N, K, iters: untyped) =
   if selectBlockTileClass(M, N, TargetSmCount) == btcWide:
     launchOne(engine,
-      blockMma(float32, bfloat16, bfloat16, WideTileM, WideTileN, WideTileK, 4, 4, 2),
+      blockMma(float32, bfloat16, bfloat16, WideTileM, WideTileN, WideTileK, 8, 2, 2),
       dDev, aDev, bDev, M, N, iters)
   else:
     launchOne(engine,
