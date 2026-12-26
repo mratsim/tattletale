@@ -25,7 +25,7 @@ import std/[macros, math, typetraits]
 
 import workspace/ceramic/src/int_tuples
 import workspace/ceramic/src/int_tuples/int_tuples_unsanctioned_helpers
-import workspace/ceramic/src/macros/static_for
+import workspace/macroutils
 import workspace/ceramic/src/layout_algebra
 import workspace/ceramic/src/tensors
 import workspace/ceramic/src/hardware/h_copy_registry
@@ -126,6 +126,9 @@ func copyFromIfAsync*[T, LDA, LDB, LP](
   ##
   ## This requires commit_group to actually enqueue the copy
   ## and wait_group to wait for its completion
+  # TODO: Select the copy atom and vector width from layout alignment and handle
+  # partial tails like Cutlass copy_if, using 16B zfill when aligned or a smaller
+  # or universal atom otherwise. Move the fallback out of `pipeline/copy.nim`.
 
   const atom = getCopyAsyncAtom(T)
   const chunkElems = atom.getVecBytes() div sizeof(T)

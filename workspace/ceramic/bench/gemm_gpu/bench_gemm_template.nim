@@ -10,8 +10,7 @@
 # Flops: 2*M*N*K, one multiply-add per output element.
 #
 # Run:
-#   nim c -r -d:release --outdir:build/bench \
-#     workspace/ceramic/bench/gemm_gpu/bench_gemm_metal.nim (from tattletale)
+#   nim c -r -d:release --outdir:build/bench workspace/ceramic/bench/gemm_gpu/bench_gemm_metal.nim (from tattletale)
 
 import std/[monotimes, strformat, strutils, times]
 import workspace/crucible
@@ -38,10 +37,10 @@ export ceramic_testutils
 proc fillGemmInputs*[TVa, TVb](aTV: TVa, bTV: TVb, M, N, K: int) =
   for m in 0 ..< M:
     for k in 0 ..< K:
-      aTV[m, k] = to(1 + (2 * m + 7 * k) mod 13, float16)
+      aTV[m, k] = to(float32(1 + (2 * m + 7 * k) mod 13), typeof(aTV[0, 0]))
   for n in 0 ..< N:
     for k in 0 ..< K:
-      bTV[n, k] = to(1 + (3 * k + 11 * n) mod 17, float16)
+      bTV[n, k] = to(float32(1 + (3 * k + 11 * n) mod 17), typeof(bTV[0, 0]))
 
 proc gemmLoop*(mma: static TiledMma, C, A, B: distinct TensorView, iters: int) =
   for _ in 0 ..< iters:

@@ -11,8 +11,7 @@ import ./int_tuples_datatypes
 import ./int_tuples_streams
 import ./int_tuples_transforms
 import workspace/ceramic/src/integer_semi_modules
-import workspace/ceramic/src/macros/replace_nodes
-
+import workspace/macroutils
 # ═══════════════════════════════════════════════════════════════
 #  zipDimensionsWith, zip the top-level elements with a binary op
 # ═══════════════════════════════════════════════════════════════

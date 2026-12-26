@@ -8,7 +8,6 @@
 ## Evaluate an expression once, bind it to an alias, reuse by name.
 
 import std/macros
-import workspace/ceramic/src/integer_semi_modules
 
 macro evalOnceAs*(alias: untyped{nkIdent}, expression: typed{lvalue|lit|`let`|`const`|`var`}): untyped =
   ## Create an `alias` for `expression`
@@ -18,29 +17,8 @@ macro evalOnceAs*(alias: untyped{nkIdent}, expression: typed{lvalue|lit|`let`|`c
 
   result = newProc(
     name = genSym(nskTemplate, $alias),
-    params = [getType(untyped)],
+    params = [untyped.getType()],
     body = expression,
-    procType = nnkTemplateDef
-  )
-
-macro evalOnceAs*[V: static int](alias: untyped{nkIdent}, expression: Int[V]): untyped =
-  ## Create an `alias` for `expression`
-  ## - Returns: a template expanding to `expression`, evaluated once
-  ##  ⚠  Every use inside a template body goes inside a `block:` scope.
-  ##  ⚠  Standalone statements in a func body need no such scope.
-  ##     See the section comment at the top of this file.
-
-  result = newStmtList()
-  let evalOnceCT_staticInt = genSym(nskConst, "evalOnceCT_staticInt")
-
-  # A `let` binding expression would fail with "cannot evaluate at compile-time"
-  # So we rebuild a constant from the type.
-  # As a side-benefit, the C++ compiler should dead-code eliminate the unused `let` expression.
-  result.add newConstStmt(evalOnceCT_staticInt, IntCT(V))
-  result.add newProc(
-    name = genSym(nskTemplate, $alias),
-    params = [getType(untyped)],
-    body = evalOnceCT_staticInt,
     procType = nnkTemplateDef
   )
 

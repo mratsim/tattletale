@@ -15,9 +15,7 @@ import workspace/ceramic/src/hardware/h_mma_registry
 import workspace/ceramic/src/hardware/h_mma_configgen
 import workspace/ceramic/src/hardware/h_mma_properties
 import workspace/ceramic/src/hardware/h_mma_dispatch
-import workspace/ceramic/src/macros/static_for
-
-
+import workspace/macroutils
 {.experimental: "callOperator".}
 {.experimental: "dynamicBindSym".}
 

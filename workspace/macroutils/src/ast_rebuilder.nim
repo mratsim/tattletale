@@ -14,8 +14,8 @@ proc rebuildUntypedAst*(ast: NimNode, dropRootStmtList = false): NimNode =
   ##
   ## Returns:
   ## - The untyped rebuild of `ast`.
-  ## - With `dropRootStmtList`, the root StmtList is dropped when it wraps
-  ##   the typed AST from early symbol resolution.
+  ## - `dropRootStmtList`: drops the root StmtList when it wraps the typed
+  ##   AST from early symbol resolution.
   proc rebuild(node: NimNode): NimNode =
     proc defaultMultipleChildren(node: NimNode): NimNode =
       var rTree = node.kind.newTree()

@@ -16,7 +16,7 @@ import workspace/ceramic/src/int_tuples
 import workspace/ceramic/src/layout_algebra
 import workspace/ceramic/src/tensors
 import workspace/ceramic/tests/ceramic_testutils
-import workspace/ceramic/src/macros/static_for
+import workspace/macroutils
 import workspace/ceramic/src/tile_algebra
 import workspace/ceramic/src/kernels/k_layout_fillwith_gpu
 import workspace/ceramic/src/hardware/h_mma_registry

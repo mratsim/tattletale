@@ -1,0 +1,248 @@
+# Tattletale
+# Copyright (c) 2026 Mamy André-Ratsimbazafy
+# Licensed and distributed under either of
+#   * MIT license (license terms in the root directory or at http://opensource.org/licenses/MIT).
+#   * Apache v2 license (license terms in the root directory or at http://www.apache.org/licenses/LICENSE-2.0).
+# at your option. This file may not be copied, modified, or distributed except according to those terms.
+
+## Staged-tensor copy over 16-byte async chunks.
+##
+## - k-contiguous in-bounds chunks whose source address and slot start are
+##   16-byte aligned issue one async copy
+## - an out-of-bounds tile line zero-fills the chunk
+## - k-tail chunks, k-strided views and misaligned addresses copy in-bounds
+##   elements elementwise and zero-fill the tail
+##
+##   tileCrd → dst(slot) → chunk loop → copyFromIfAsync
+
+import std/[macros, strutils]
+import workspace/crucible
+import workspace/ceramic/src/int_tuples
+import workspace/ceramic/src/layout_algebra
+import workspace/ceramic/src/layout_algebra/layouts
+import workspace/ceramic/src/tensors
+import workspace/ceramic/src/tile_algebra/tiles
+import workspace/ceramic/src/kernels/k_layout_copy_gpu
+import ./sections
+
+template stageWordCount*(T: typedesc, S, TM, TK: static int): int =
+  ## Words for a staged ring plus alignment slack
+  S * TM * TK * sizeof(T) div 4 + 8
+
+template stageView*(T: typedesc, S, TM, TK: static int, words: ptr uint32 or ptr UncheckedArray[uint32]): untyped =
+  ## Staged tensor view over word-backed `{.smem.}` storage.
+  ##
+  ## Args:
+  ##   - T: element type of the staged tensor
+  ##   - S, TM, TK: stage count, tile M-axis size and tile K size
+  ##   - words: base address of a `{.smem.}` uint32 array holding at least
+  ##     `stageWordCount(T, S, TM, TK)` words
+  ##
+  ## Aligns the array base to 16 bytes. Returns a `TensorView` whose offset
+  ## is 0 and stride is `(TM * TK, TK, 1)`. Slot selection uses
+  ## `aStage(slot, _, _)`.
+  block:
+    const layout = make_layout(
+      (Int[S](), int(TM), int(TK)),
+      (Int[TM * TK](), Int[TK](), Int[1]()))
+    let alignedWords =
+      cast[ptr UncheckedArray[uint32]]((cast[uint64](words) + 15'u64) and not 15'u64)
+    TensorView[T, typeof(layout)](
+      data: cast[ptr UncheckedArray[T]](alignedWords), offset: 0, layout: layout)
+
+type StagedGeometry = object
+  tileM, tileK, slotStride, rowStride, srcRank: int
+
+proc stagedTypeInfo(ty: NimNode, heads: openArray[string], what: string):
+    tuple[elem: NimNode, shape, stride: seq[int]] {.compileTime.} =
+  var t = ty
+  while t.kind in {nnkVarTy, nnkStaticTy, nnkRefTy}:
+    t = t[0]
+  if t.kind != nnkBracketExpr:
+    error("copy: " & what & " needs a tile/TensorView type " & ty.repr)
+  let head = $t[0]
+  if head notin heads:
+    error("copy: " & what & " needs one of " & $heads & " got " & head)
+  if t.len != 3:
+    error("copy: " & what & " needs a staged tile or TensorView type " & ty.repr)
+  let layoutTy = t[2]
+  if layoutTy.kind != nnkBracketExpr or layoutTy.len != 3:
+    error("copy: " & what & " needs a Layout[...] type " & ty.repr)
+  result.elem = t[1]
+  result.shape = toSeqStaticInts(layoutTy[1])
+  result.stride = toSeqStaticInts(layoutTy[2])
+
+proc decodeStageView(shape, stride: var seq[int]) =
+  if shape.len == 3 and shape[0] != DynamicSentinel and shape[1] == DynamicSentinel and
+      shape[2] == DynamicSentinel and stride.len == 3 and stride[0] != DynamicSentinel and
+      stride[1] != DynamicSentinel and stride[2] == 1 and stride[1] > 0 and
+      stride[0] mod stride[1] == 0:
+    shape[1] = stride[0] div stride[1]
+    shape[2] = stride[1]
+
+proc describeLayout(shape, stride: seq[int]): string {.compileTime.} =
+  proc leaf(v: int): string =
+    if v == DynamicSentinel:
+      "dynamic"
+    else:
+      $v
+  var sh, st: seq[string]
+  for v in shape:
+    sh.add leaf(v)
+  for v in stride:
+    st.add leaf(v)
+  "(" & sh.join(", ") & "):(" & st.join(", ") & ")"
+
+proc destinationGeometry(dst: NimNode):
+    tuple[elem: NimNode, shape, stride: seq[int]] {.compileTime.} =
+  let (dstElem, dstShapeRaw, dstStrideRaw) = stagedTypeInfo(dst.getTypeInst(),
+    ["Tile", "TensorOwned", "TensorView"], "destination")
+  var shape = dstShapeRaw
+  var stride = dstStrideRaw
+  decodeStageView(shape, stride)
+  if shape.len != 3 or stride.len != 3 or
+      DynamicSentinel in shape or DynamicSentinel in stride:
+    error("copy: destination needs static rank-3 shape and strides", dst)
+  if shape[0] <= 0 or shape[1] <= 0 or shape[2] <= 0:
+    error("copy: destination shape needs positive extents", dst)
+  if stride[2] != 1:
+    error("copy: destination K stride must be 1", dst)
+  if stride[0] <= 0 or stride[1] <= 0:
+    error("copy: destination strides must be positive", dst)
+  result = (dstElem, shape, stride)
+
+proc stagedGeometry(dst, src: NimNode): StagedGeometry {.compileTime.} =
+  let (dstElem, shape, stride) = destinationGeometry(dst)
+  let (srcElem, srcShape, srcStride) = stagedTypeInfo(src.getTypeInst(),
+    ["TensorView"], "source")
+  if not dstElem.sameType(srcElem):
+    error("copy: source and destination element types must match", dst)
+  if srcShape.len < 2 or srcShape.len != srcStride.len:
+    error("copy: source view needs rank 2 or more", dst)
+  result = StagedGeometry(tileM: shape[1], tileK: shape[2],
+    slotStride: stride[0], rowStride: stride[1], srcRank: srcShape.len)
+
+
+macro validateStageCount(dst: typed, stages: static int): untyped =
+  let (_, shapeRaw, strideRaw) = stagedTypeInfo(dst.getTypeInst(),
+    ["Tile", "TensorOwned", "TensorView"], "destination")
+  var shape = shapeRaw
+  var stride = strideRaw
+  decodeStageView(shape, stride)
+  if shape.len != 3 or DynamicSentinel in shape:
+    failPipeline("staged destination " & dst.repr &
+      " must have a static rank-3 layout (S, TM, TK), got " &
+      describeLayout(shape, stride), dst)
+  if shape[0] != stages:
+    failPipeline("staged destination " & dst.repr & " has " & $shape[0] &
+      " stages but the header declares stages = " & $stages &
+      "; the ring stage mode must match the header", dst)
+  result = newEmptyNode()
+
+proc stagedCopyImpl[T, LD, LS](
+    dstSlot: TensorView[T, LD], src: TensorView[T, LS], crd: (int, int),
+    tileM, tileK, rowStride, slotStride, srcRank: static int) =
+  const
+    elemBytes = sizeof(T)
+    chunkElems = 16 div elemBytes
+    chunksPerRow = tileK div chunkElems
+    totalChunks = tileM * chunksPerRow
+  static:
+    doAssert elemBytes > 0 and 16 mod elemBytes == 0,
+      "copy: element size does not divide a 16-byte chunk"
+    doAssert tileK mod chunkElems == 0,
+      "copy: staged tile K is not a multiple of the 16-byte chunk"
+    doAssert (rowStride * elemBytes) mod 16 == 0,
+      "copy: staged row stride is not 16-byte aligned"
+    doAssert (slotStride * elemBytes) mod 16 == 0,
+      "copy: staged slot stride is not 16-byte aligned"
+  let
+    tid = getLocalThreadID()
+    laneWidth = when crucibleCompileTarget in {ctNone, ctCpu}: 32 else: getLaneWidth()
+    rowOrigin = crd[0] * tileM
+    kOrigin = crd[1] * tileK
+    dstBase = addr dstSlot.data[dstSlot.offset]
+    dstAligned = (cast[uint64](dstBase) and 15'u64) == 0'u64
+    lay = src.layout
+    srcKStride = lay.stride[1]
+    rowBound = src.shape[0]
+    kBound = src.shape[1]
+    srcBase = addr src.data[src.offset]
+  var pred = make_tensor(bool, (1,))
+  template srcOffset(row, col: int): int =
+    when srcRank == 2:
+      crd2idx(lay, (row, col))
+    else:
+      crd2idx(lay, row + col * size(dimension(lay, 0)))
+  template emitChunk(dstPtr: ptr UncheckedArray[T], srcPtr: ptr UncheckedArray[T], predicate: bool) =
+    var dstChunk = make_view(cast[ptr UncheckedArray[uint32]](dstPtr), make_layout((4,)))
+    let srcChunk = make_view(cast[ptr UncheckedArray[uint32]](srcPtr), make_layout((4,)))
+    pred.data[0] = predicate
+    copyFromIfAsync(dstChunk, srcChunk, pred)
+  for c in countup(tid, totalChunks - 1, laneWidth):
+    let
+      kc = c mod chunksPerRow
+      rc = c div chunksPerRow
+      elemOff = rc * rowStride + kc * chunkElems
+      row = rowOrigin + rc
+      kStart = kOrigin + kc * chunkElems
+      rowIn = row < rowBound
+      kIn = max(min(kBound - kStart, chunkElems), 0)
+      flat = srcOffset(row, kStart)
+      dstPtr = cast[ptr UncheckedArray[T]](addr dstSlot.data[dstSlot.offset + elemOff])
+    if not rowIn:
+      if dstAligned:
+        emitChunk(dstPtr, dstPtr, false)
+      else:
+        for j in 0 ..< chunkElems:
+          dstPtr[j] = zero(T)
+    elif dstAligned and kIn == chunkElems and srcKStride === 1 and
+        flat mod chunkElems == 0 and
+        ((cast[uint64](srcBase) + uint64(flat) * uint64(elemBytes)) and 15'u64) == 0'u64:
+      emitChunk(dstPtr, cast[ptr UncheckedArray[T]](addr src.data[src.offset + flat]), true)
+    else:
+      for j in 0 ..< kIn:
+        dstPtr[j] = src.data[src.offset + srcOffset(row, kStart + j)]
+      for j in kIn ..< chunkElems:
+        dstPtr[j] = zero(T)
+
+macro copy*(dst: typed, slot: untyped, src: typed, tileCrd: untyped): untyped =
+  ## Copies the `(TM, TK)` source tile at `tileCrd = (m, k)` into slot `slot`
+  ## of a staged destination.
+  ##
+  ##   tileCrd → dst(slot) → chunk loop → copyFromIfAsync
+  ##
+  ## Args:
+  ##   - dst: staged tile or TensorView with static rank-3 layout `(S, TM, TK)`
+  ##     and K stride 1, for example `tile(T, make_layout((S, TM, TK), LayoutRight))`
+  ##     or `stageView(T, S, TM, TK, addr words[0])`
+  ##   - slot: destination stage slot
+  ##   - src: source `TensorView[T, ...]` of rank 2 or more with fields
+  ##     `src.shape[0]`, `src.shape[1]` and element offset `src.offset`
+  ##   - tileCrd: tile coordinate pair `(m, k)` giving global origin `(m * TM, k * TK)`
+  ##
+  ## Invariant:
+  ##   - chunk `(rc, kc)` maps to element offset `rc * rowStride + kc * chunkElems`
+  ##     inside the slot
+  ##   - a fully in-bounds k-contiguous chunk with 16-byte aligned source and slot
+  ##     addresses issues one async copy
+  ##   - an out-of-bounds tile line zero-fills the chunk
+  ##   - k-tail chunks, k-strided views and misaligned addresses copy in-bounds
+  ##     elements elementwise and zero-fill the tail
+  let g = stagedGeometry(dst, src)
+  let implSym = bindSym"stagedCopyImpl"
+  let checkSym = bindSym"validateStageCount"
+  let tileM = newLit(g.tileM)
+  let tileK = newLit(g.tileK)
+  let rowStride = newLit(g.rowStride)
+  let slotStride = newLit(g.slotStride)
+  let srcRank = newLit(g.srcRank)
+  result = quote do:
+    block:
+      when declared(pipelineHeaderStages):
+        `checkSym`(`dst`, pipelineHeaderStages)
+      let slotVal = `slot`
+      let crdVal = `tileCrd`
+      let dstSlot = `dst`(slotVal, _, _)
+      let srcView = `src`
+      `implSym`(dstSlot, srcView, crdVal, `tileM`, `tileK`, `rowStride`, `slotStride`, `srcRank`)

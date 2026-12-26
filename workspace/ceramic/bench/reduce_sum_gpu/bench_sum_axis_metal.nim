@@ -21,7 +21,7 @@ import workspace/ceramic/src/layout_algebra
 import workspace/ceramic/src/tensors
 import workspace/ceramic/src/kernels/k_tile_sum
 import workspace/ceramic/src/kernels/k_layout_fillwith_cpu
-import workspace/ceramic/src/macros/static_for
+import workspace/macroutils
 import workspace/ceramic/tests/ceramic_testutils
 import workspace/ceramic/bench/reduce_sum_gpu/bench_sum_template
 

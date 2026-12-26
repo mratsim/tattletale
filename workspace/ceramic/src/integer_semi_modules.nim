@@ -19,8 +19,7 @@
 
 import std/macros, std/typetraits
 import workspace/math
-import workspace/ceramic/src/macros/static_for
-
+import workspace/macroutils
 export math.ceil_div, math.round_multiple_up, math.round_multiple_down, math.sign
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -244,6 +243,27 @@ func IntCT*(val: int): NimNode {.compileTime.} =
 func intTy*(val: int): NimNode {.compileTime.} =
   ## Int[val] bracket for the compile-time value `val`
   IntCT(val)[0]
+
+
+macro evalOnceAs*[V: static int](alias: untyped{nkIdent}, expression: Int[V]): untyped =
+  ## Create an `alias` for `expression`
+  ## - Returns: a template expanding to `expression`, evaluated once
+  ##  ⚠  Every use inside a template body goes inside a `block:` scope.
+  ##  ⚠  Standalone statements in a func body need no such scope.
+
+  result = newStmtList()
+  let evalOnceCT_staticInt = genSym(nskConst, "evalOnceCT_staticInt")
+
+  # A `let` binding expression would fail with "cannot evaluate at compile-time"
+  # So we rebuild a constant from the type.
+  # As a side benefit, a C++ compiler dead-code eliminates the unused `let` expression.
+  result.add newConstStmt(evalOnceCT_staticInt, IntCT(V))
+  result.add newProc(
+    name = genSym(nskTemplate, $alias),
+    params = [untyped.getType()],
+    body = evalOnceCT_staticInt,
+    procType = nnkTemplateDef
+  )
 
 func cmp*(x, y: seq[int]): int =
   ## Lexicographic sequence order
