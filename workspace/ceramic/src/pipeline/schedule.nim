@@ -13,13 +13,14 @@ import workspace/ceramic/src/hardware/h_copy_dispatch
 import workspace/ceramic/src/hardware/h_copy_registry
 import ./sections
 
-macro pipelined*(slot: untyped, range: untyped, stages: static int, body: untyped): untyped =
+macro pipelined*(slot: untyped, range: untyped, stages: static int, entryGuard: untyped = nil, body: untyped): untyped =
   ## Runs `prologue`, `fetch`, `loop` and `epilogue` over a staged ring.
   ##
   ## Args:
   ##   - slot: author identifier for the stage slot in `fetch` and `loop`
   ##   - range: `k in lo ..< hi` with `lo` and `hi` evaluated once
   ##   - stages: static stage count at least 2
+  ##   - entryGuard: runtime predicate for the entry barrier, unconditional when omitted
   ##   - body: sections `prologue`, `fetch`, `loop`, `epilogue` in that order
   ##
   ## Invariant:
@@ -106,9 +107,16 @@ macro pipelined*(slot: untyped, range: untyped, stages: static int, body: untype
           let `kId` {.inject.} = `lo` + `n` - 1 - `dLit`
           `loopBody`
 
+  let entrySync =
+    if entryGuard.isNil() or entryGuard.kind == nnkNilLit:
+      quote do: `barrierSym`()
+    else:
+      quote do:
+        if `entryGuard`:
+          `barrierSym`()
   let work = quote do:
     block:
-      `barrierSym`()
+      `entrySync`
       `fill`
       `steady`
       `drains`
