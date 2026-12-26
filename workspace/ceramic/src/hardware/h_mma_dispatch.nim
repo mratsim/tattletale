@@ -269,7 +269,8 @@ macro gemm_mma*(atom: static MmaAtom, scalars: varargs[typed]): untyped =
         let regIdent = ident("aReg" & $(i div 2))
         result.add quote do:
           var `regIdent`: uint32 =
-            cast[uint32](`lo`) or (cast[uint32](`hi`) shl 16)
+            cast[uint32](cast[uint16](`lo`)) or
+              (cast[uint32](cast[uint16](`hi`)) shl 16)
         aRegs.add($regIdent)
     for i in countup(0, bV - 1, packedWidth):
       if packedWidth == 1:
@@ -280,7 +281,8 @@ macro gemm_mma*(atom: static MmaAtom, scalars: varargs[typed]): untyped =
         let regIdent = ident("bReg" & $(i div 2))
         result.add quote do:
           var `regIdent`: uint32 =
-            cast[uint32](`lo`) or (cast[uint32](`hi`) shl 16)
+            cast[uint32](cast[uint16](`lo`)) or
+              (cast[uint32](cast[uint16](`hi`)) shl 16)
         bRegs.add($regIdent)
     let asmStr = buildNvidiaMmaAsm(instr, dNames, aRegs, bRegs, accType)
     result.add newTree(nnkAsmStmt, newEmptyNode(), newLit(asmStr))
