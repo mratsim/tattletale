@@ -279,6 +279,7 @@ proc stagedCopyImpl[T, LD, LS](
     dstAligned = (cast[uint64](dstBase) and 15'u64) == 0'u64
     lay = src.layout
     srcKStride = lay.stride[1]
+    srcRowStride = lay.stride[0]
     rowBound = src.shape[0]
     kBound = src.shape[1]
     srcBase = addr src.data[src.offset]
@@ -288,45 +289,68 @@ proc stagedCopyImpl[T, LD, LS](
       crd2idx(lay, (row, col))
     else:
       crd2idx(lay, row + col * size(dimension(lay, 0)))
+  template dstChunkPtr(elemOff: int): ptr UncheckedArray[T] =
+    cast[ptr UncheckedArray[T]](addr dstSlot.data[dstSlot.offset + elemOff])
+  template dstElemOff(rc, kLocal: int): int =
+    when swizzled:
+      let ri = rc mod rowGroup
+      let ro = rc div rowGroup
+      f2MulConst(ri, swRowInner) xor
+        f2MulConst(ro, swRowOuter) xor
+        f2MulConst(kLocal, swColStride)
+    else:
+      rc * rowStride + kLocal
   template emitChunk(dstPtr: ptr UncheckedArray[T], srcPtr: ptr UncheckedArray[T], predicate: bool) =
     var dstChunk = make_view(cast[ptr UncheckedArray[uint32]](dstPtr), make_layout((4,)))
     let srcChunk = make_view(cast[ptr UncheckedArray[uint32]](srcPtr), make_layout((4,)))
     pred.data[0] = predicate
     copyFromIfAsync(dstChunk, srcChunk, pred)
-  for c in countup(tid, totalChunks - 1, copyThreads):
-    let
-      kc = c mod chunksPerRow
-      rc = c div chunksPerRow
-      kLocal = kc * chunkElems
-      elemOff = when swizzled:
-        let ri = rc mod rowGroup
-        let ro = rc div rowGroup
-        f2MulConst(ri, swRowInner) xor
-          f2MulConst(ro, swRowOuter) xor
-          f2MulConst(kLocal, swColStride)
-      else:
-        rc * rowStride + kLocal
-      row = rowOrigin + rc
-      kStart = kOrigin + kc * chunkElems
-      rowIn = row < rowBound
-      kIn = max(min(kBound - kStart, chunkElems), 0)
-      flat = srcOffset(row, kStart)
-      dstPtr = cast[ptr UncheckedArray[T]](addr dstSlot.data[dstSlot.offset + elemOff])
-    if not rowIn:
-      if dstAligned:
-        emitChunk(dstPtr, dstPtr, false)
-      else:
-        for j in 0 ..< chunkElems:
-          dstPtr[j] = zero(T)
-    elif dstAligned and kIn == chunkElems and srcKStride === 1 and
-        flat mod chunkElems == 0 and
-        ((cast[uint64](srcBase) + uint64(flat) * uint64(elemBytes)) and 15'u64) == 0'u64:
-      emitChunk(dstPtr, cast[ptr UncheckedArray[T]](addr src.data[src.offset + flat]), true)
+  let
+    tileIn = (rowOrigin + tileM <= rowBound) and (kOrigin + tileK <= kBound)
+    srcStartFlat = srcOffset(rowOrigin, kOrigin)
+    srcFast = when srcRank == 2:
+      dstAligned and tileIn and srcKStride === 1 and
+        srcRowStride mod chunkElems == 0 and srcStartFlat mod chunkElems == 0 and
+        ((cast[uint64](srcBase) + uint64(srcStartFlat) * uint64(elemBytes)) and 15'u64) == 0'u64
     else:
-      for j in 0 ..< kIn:
-        dstPtr[j] = src.data[src.offset + srcOffset(row, kStart + j)]
-      for j in kIn ..< chunkElems:
-        dstPtr[j] = zero(T)
+      false
+  if srcFast:
+    for c in countup(tid, totalChunks - 1, copyThreads):
+      let
+        kc = c mod chunksPerRow
+        rc = c div chunksPerRow
+        kLocal = kc * chunkElems
+        elemOff = dstElemOff(rc, kLocal)
+        srcOff = srcStartFlat + rc * srcRowStride + kLocal
+      emitChunk(dstChunkPtr(elemOff), cast[ptr UncheckedArray[T]](addr src.data[src.offset + srcOff]), true)
+  else:
+    for c in countup(tid, totalChunks - 1, copyThreads):
+      let
+        kc = c mod chunksPerRow
+        rc = c div chunksPerRow
+        kLocal = kc * chunkElems
+        elemOff = dstElemOff(rc, kLocal)
+        row = rowOrigin + rc
+        kStart = kOrigin + kLocal
+        rowIn = row < rowBound
+        kIn = max(min(kBound - kStart, chunkElems), 0)
+        flat = srcOffset(row, kStart)
+        dstPtr = dstChunkPtr(elemOff)
+      if not rowIn:
+        if dstAligned:
+          emitChunk(dstPtr, dstPtr, false)
+        else:
+          for j in 0 ..< chunkElems:
+            dstPtr[j] = zero(T)
+      elif dstAligned and kIn == chunkElems and srcKStride === 1 and
+          flat mod chunkElems == 0 and
+          ((cast[uint64](srcBase) + uint64(flat) * uint64(elemBytes)) and 15'u64) == 0'u64:
+        emitChunk(dstPtr, cast[ptr UncheckedArray[T]](addr src.data[src.offset + flat]), true)
+      else:
+        for j in 0 ..< kIn:
+          dstPtr[j] = src.data[src.offset + srcOffset(row, kStart + j)]
+        for j in kIn ..< chunkElems:
+          dstPtr[j] = zero(T)
 
 macro copy*(dst: typed, slot: untyped, src: typed, tileCrd: untyped): untyped =
   ## Copies the `(TM, TK)` source tile at `tileCrd = (m, k)` into slot `slot`
