@@ -11,8 +11,7 @@
 ## - `copy`: staged-tensor tile copy with chunk map, predication and zero-fill
 ## - `stageView`: aligned TensorView over word-backed `{.smem.}` storage
 
-import ./pipeline/sections
 import ./pipeline/copy
 import ./pipeline/schedule
 
-export sections, copy, schedule
+export copy, schedule

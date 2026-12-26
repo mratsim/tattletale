@@ -1,6 +1,6 @@
-## Pipelined section grammar, rename bindings and schedule emission
+## Pipelined section grammar and schedule emission
 ##
-## Test that pipelined parses sections, renames bindings, emits the schedule and rejects bad grammars.
+## Test that pipelined parses sections, emits the schedule and rejects bad grammars.
 ##
 ## Run:
 ##   nim c -r --outdir:build/tests workspace/ceramic/tests/pipeline/t_pipeline_sections.nim
@@ -53,25 +53,15 @@ proc runS3(lo, hi: int): seq[string] =
       ev.add("e")
   ev
 
-type Holder = object
-  k: int
-
-proc scale(k: int): int = k * 10
-
-proc runRenamed(lo, hi: int): seq[string] =
+proc runHeaderNames(lo, hi: int): seq[string] =
   var ev: seq[string]
-  let i = 999
-  pipelined(slot, k in lo ..< hi, stages = 2):
+  pipelined(s, i in lo ..< hi, stages = 2):
     prologue:
       ev.add("p")
-    fetch(slot = s, k = i):
-      let h = Holder(k: 7)
-      let k = 100
-      ev.add("f:" & $s & ":" & $i & ":" & $k & ":" & $h.k & ":" & $scale(k = 3))
-    loop(k = j):
-      for k in 0 ..< 2:
-        ev.add("in" & $k)
-      ev.add("l:" & $slot & ":" & $j)
+    fetch:
+      ev.add("f:" & $s & ":" & $i)
+    loop:
+      ev.add("l:" & $s & ":" & $i)
     epilogue:
       ev.add("e")
   ev
@@ -110,6 +100,44 @@ proc runTemplate(lo, hi: int): seq[string] =
   body()
   ev
 
+proc copy(a, b: int): int = a + b
+
+proc runUnrelatedCopy(): seq[string] =
+  var ev: seq[string]
+  pipelined(slot, k in 0 ..< 2, stages = 3):
+    prologue:
+      discard
+    fetch:
+      ev.add($copy(1, 2))
+    loop:
+      ev.add($slot & ":" & $k)
+    epilogue:
+      discard
+  ev
+
+var loEvals, hiEvals: int
+
+proc countedLo(): int =
+  inc loEvals
+  0
+
+proc countedHi(): int =
+  inc hiEvals
+  2
+
+proc runSingleEval(): seq[string] =
+  var ev: seq[string]
+  pipelined(slot, k in countedLo() ..< countedHi(), stages = 2):
+    prologue:
+      discard
+    fetch:
+      ev.add($slot & ":" & $k)
+    loop:
+      discard
+    epilogue:
+      discard
+  ev
+
 proc testEmission() =
   doAssert run(0, 3) == @[
     "prologue", "fetch:0:0", "fetch:1:1", "loop:0:0",
@@ -120,12 +148,15 @@ proc testEmission() =
   doAssert runS3(0, 3) == @[
     "p", "f:0:0", "f:1:1", "f:2:2", "l:0:0", "l:1:1", "l:2:2", "e"]
   doAssert runTemplate(0, 2) == @["p", "f:0:0", "f:1:1", "l:0:0", "l:1:1", "e"]
-  doAssert runRenamed(0, 2) == @[
-    "p", "f:0:0:100:7:30", "f:1:1:100:7:30",
-    "in0", "in1", "l:0:0", "in0", "in1", "l:1:1", "e"]
+  doAssert runHeaderNames(0, 2) == @["p", "f:0:0", "f:1:1", "l:0:0", "l:1:1", "e"]
   doAssert runCollision() == @[
     "1000,1001,2002,3003,4004,5005",
     "f0:0:1000", "f1:1:1000", "l0:0:3003", "l1:1:3003", "e5005"]
+  doAssert runUnrelatedCopy() == @["3", "3", "0:0", "1:1"]
+
+proc testSingleEval() =
+  doAssert runSingleEval() == @["0:0", "1:1"]
+  doAssert loEvals == 1 and hiEvals == 1
 
 proc testRejections() =
   let fixture = currentSourcePath().parentDir() / "fixtures" / "bad_pipeline.nim"
@@ -137,10 +168,16 @@ proc testRejections() =
     ("caseMerge", "reserved for P3"),
     ("caseCopyBy", "reserved for P3"),
     ("caseFetchless", "fetch-less mode is reserved for P3"),
+    ("caseBindings", "takes no arguments"),
     ("caseReturn", "`return` is not allowed"),
+    ("caseBreak", "`break` is not allowed"),
+    ("caseContinue", "`continue` is not allowed"),
+    ("caseDefer", "`defer` is not allowed"),
     ("caseSync", "explicit synchronization"),
     ("caseStagesSmall", "at least 2"),
-    ("caseMismatch", "stages") ]
+    ("caseMismatch", "stages"),
+    ("caseMismatchCall", "stages"),
+    ("caseMismatchNested", "stages") ]
   for (flag, needle) in cases:
     let cmd = "nim check --hints:off --warnings:off -d:" & flag & " " & quoteShell(fixture)
     let res = execCmdEx(cmd, options = {poStdErrToStdOut, poUsePath})
@@ -152,6 +189,7 @@ proc testRejections() =
 
 proc main() =
   testEmission()
+  testSingleEval()
   testRejections()
   echo "[OK] t_pipeline_sections"
 

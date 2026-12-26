@@ -54,6 +54,14 @@ when defined(caseFetchless):
       loop: discard
       epilogue: discard
 
+when defined(caseBindings):
+  proc badBindings() =
+    pipelined(slot, k in 0 ..< 4, stages = 2):
+      prologue: discard
+      fetch(slot = s, k = i): discard
+      loop: discard
+      epilogue: discard
+
 when defined(caseReturn):
   proc badReturn() =
     pipelined(slot, k in 0 ..< 4, stages = 2):
@@ -61,6 +69,36 @@ when defined(caseReturn):
       fetch: discard
       loop:
         return
+      epilogue: discard
+
+when defined(caseBreak):
+  proc badBreak() =
+    pipelined(slot, k in 0 ..< 4, stages = 2):
+      prologue: discard
+      fetch: discard
+      loop:
+        for i in 0 ..< 2:
+          break
+      epilogue: discard
+
+when defined(caseContinue):
+  proc badContinue() =
+    pipelined(slot, k in 0 ..< 4, stages = 2):
+      prologue: discard
+      fetch: discard
+      loop:
+        for i in 0 ..< 2:
+          continue
+      epilogue: discard
+
+when defined(caseDefer):
+  proc badDefer() =
+    pipelined(slot, k in 0 ..< 4, stages = 2):
+      prologue: discard
+      fetch: discard
+      loop:
+        defer:
+          discard
       epilogue: discard
 
 when defined(caseSync):
@@ -90,5 +128,32 @@ when defined(caseMismatch):
       prologue: discard
       fetch:
         aStage.copy(slot, aView, (0, k))
+      loop: discard
+      epilogue: discard
+
+when defined(caseMismatchCall):
+  proc badMismatchCall() =
+    var words: array[stageWordCount(bfloat16, 2, 32, 16), uint32]
+    let aStage = stageView(bfloat16, 2, 32, 16, addr words[0])
+    var A = make_tensor(bfloat16, (64, 64))
+    let aView = A.view()
+    pipelined(slot, k in 0 ..< 4, stages = 3):
+      prologue: discard
+      fetch:
+        copy(aStage, slot, aView, (0, k))
+      loop: discard
+      epilogue: discard
+
+when defined(caseMismatchNested):
+  proc badMismatchNested() =
+    var words: array[stageWordCount(bfloat16, 2, 32, 16), uint32]
+    let aStage = stageView(bfloat16, 2, 32, 16, addr words[0])
+    var A = make_tensor(bfloat16, (64, 64))
+    let aView = A.view()
+    pipelined(slot, k in 0 ..< 4, stages = 3):
+      prologue: discard
+      fetch:
+        block:
+          aStage.copy(slot, aView, (0, k))
       loop: discard
       epilogue: discard

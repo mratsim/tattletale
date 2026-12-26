@@ -103,5 +103,3 @@ proc matmul_smem*[TAcc, TA, TB, MT, NT, KT](mma: static TiledMma[TAcc, TA, TB, M
   ## D = A·B, same staging and launch mapping as `gemm_smem` with
   ## alpha = 1 and beta = 0.
   gemm_smem(mma, D, 1.0'f32, A, B, 0.0'f32, D)
-
-export pipeline

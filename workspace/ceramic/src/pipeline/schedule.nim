@@ -12,60 +12,6 @@ import workspace/crucible
 import workspace/ceramic/src/hardware/h_copy_dispatch
 import workspace/ceramic/src/hardware/h_copy_registry
 import ./sections
-import ./copy
-
-proc infix(op: string, a, b: NimNode): NimNode {.compileTime.} =
-  nnkInfix.newTree(ident(op), a, b)
-
-proc prefix(op: string, a: NimNode): NimNode {.compileTime.} =
-  nnkPrefix.newTree(ident(op), a)
-
-proc copyReceiver(node: NimNode): NimNode {.compileTime.} =
-  if node.kind notin {nnkCall, nnkCommand} or node.len < 2:
-    return nil
-  let callee = node[0]
-  if callee.kind == nnkDotExpr and callee.len == 2 and
-      callee[1].kind in {nnkIdent, nnkSym} and callee[1].eqIdent("copy"):
-    return callee[0]
-  if callee.kind in {nnkIdent, nnkSym} and callee.eqIdent("copy"):
-    return node[1]
-  nil
-
-proc collectCopyReceivers(node: NimNode, outRecvs: var seq[NimNode]) {.compileTime.} =
-  if node.kind == nnkStmtList:
-    return
-  let recv = copyReceiver(node)
-  if recv != nil:
-    outRecvs.add recv
-  for ch in node:
-    collectCopyReceivers(ch, outRecvs)
-
-proc transformNestedStmtLists(node: NimNode, stages: int): NimNode {.compileTime.}
-proc injectStageChecks(stmts: NimNode, stages: int): NimNode {.compileTime.}
-
-proc transformNestedStmtLists(node: NimNode, stages: int): NimNode {.compileTime.} =
-  if node.kind == nnkStmtList:
-    return injectStageChecks(node, stages)
-  if node.len == 0:
-    return node
-  result = node.kind.newTree()
-  for ch in node:
-    if ch.kind == nnkStmtList:
-      result.add injectStageChecks(ch, stages)
-    else:
-      result.add transformNestedStmtLists(ch, stages)
-
-proc injectStageChecks(stmts: NimNode, stages: int): NimNode {.compileTime.} =
-  result = nnkStmtList.newTree()
-  for stmt in stmts:
-    if stmt.kind == nnkStmtList:
-      result.add injectStageChecks(stmt, stages)
-      continue
-    var recvs: seq[NimNode] = @[]
-    collectCopyReceivers(stmt, recvs)
-    for recv in recvs:
-      result.add bindSym"validateStageCount".newCall(recv.copyNimTree(), newLit(stages))
-    result.add transformNestedStmtLists(stmt, stages)
 
 macro pipelined*(slot: untyped, range: untyped, stages: static int, body: untyped): untyped =
   ## Runs `prologue`, `fetch`, `loop` and `epilogue` over a staged ring.
@@ -91,84 +37,91 @@ macro pipelined*(slot: untyped, range: untyped, stages: static int, body: untype
       " above the backend limit " & $SM80_CP_ASYNC_WAIT_waitDepth, body)
 
   let hdr = parseHeader(slot, range)
-  let secs = parseSections(body, hdr.slotName, hdr.kName)
-  let fetchBody = injectStageChecks(secs.fetch, stages)
-
+  let secs = parseSections(body)
+  let hdrLo = hdr.lo
+  let hdrHi = hdr.hi
+  let prologueBody = secs.prologue
+  let fetchBody = secs.fetch
+  let loopBody = secs.loop
+  let epilogueBody = secs.epilogue
+  let slotId = ident(hdr.slotName)
+  let kId = ident(hdr.kName)
   let lo = genSym(nskLet, "lo")
   let hi = genSym(nskLet, "hi")
   let n = genSym(nskLet, "n")
   let u = genSym(nskLet, "u")
-  let p = genSym(nskForVar, "p")
-  let kk = genSym(nskForVar, "kk")
-  let atomExpr = bindSym"getCopyAsyncAtom".newCall(ident"uint32")
-  let barrierCall = bindSym"threadgroup_barrier".newCall()
+  let sLit = newLit(stages)
+  let sMinus1 = newLit(stages - 1)
+  let headerStages = ident("pipelineHeaderStages")
+  let barrierSym = bindSym"threadgroup_barrier"
 
   proc commitStmt(): NimNode {.compileTime.} =
     if crucibleCompileTarget == ctCuda:
-      bindSym"commit_group".newCall(bindSym"getCopyAsyncAtom".newCall(ident"uint32"))
+      result = quote do: commit_group(uint32)
     else:
-      newStmtList()
+      result = newStmtList()
 
   proc waitStmt(depth: int): NimNode {.compileTime.} =
     if crucibleCompileTarget == ctCuda:
-      bindSym"wait_group".newCall(bindSym"getCopyAsyncAtom".newCall(ident"uint32"), newLit(depth))
+      let d = newLit(depth)
+      result = quote do: wait_group(uint32, `d`)
     else:
-      newStmtList()
+      result = newStmtList()
 
-  proc bindLetStmt(name: string, value: NimNode): NimNode {.compileTime.} =
-    let stmt = newLetStmt(ident(name), value)
-    # include the binding in a block with body wrapped in an inner block
-    stmt
+  let fillCommit = commitStmt()
+  let steadyWait = waitStmt(stages - 2)
+  let steadyCommit = commitStmt()
+  let fill = quote do:
+    for p in 0 ..< `u`:
+      block:
+        let `slotId` {.inject.} = p
+        let `kId` {.inject.} = `lo` + p
+        `fetchBody`
+      `fillCommit`
 
-  proc fetchScope(slotExpr, kExpr: NimNode): NimNode {.compileTime.} =
-    let scope = nnkBlockStmt.newTree(newEmptyNode(),
-      newStmtList(
-        newLetStmt(ident(secs.fetchSlot), slotExpr),
-        newLetStmt(ident(secs.fetchK), kExpr),
-        newBlockStmt(fetchBody)))
-    scope
+  let steady = quote do:
+    for kk in (`lo` + `sMinus1`) ..< `hi`:
+      `steadyWait`
+      `barrierSym`()
+      block:
+        let `slotId` {.inject.} = (kk - `lo`) mod `sLit`
+        let `kId` {.inject.} = kk
+        `fetchBody`
+      `steadyCommit`
+      block:
+        let `slotId` {.inject.} = (kk - `lo` - `sMinus1`) mod `sLit`
+        let `kId` {.inject.} = kk - `sMinus1`
+        `loopBody`
 
-  proc loopScope(slotExpr, kExpr: NimNode): NimNode {.compileTime.} = nnkBlockStmt.newTree(newEmptyNode(), newStmtList(newLetStmt(ident(secs.loopSlot), slotExpr), newLetStmt(ident(secs.loopK), kExpr), newBlockStmt(secs.loop)))
-
-  let fillBody = newStmtList(
-    fetchScope(p, infix("+", lo, p)),
-    commitStmt())
-  let fillLoop = nnkForStmt.newTree(p, infix("..<", newLit(0), u), fillBody)
-
-  let steadySlotWrite = infix("mod", infix("-", kk, lo), newLit(stages))
-  let steadySlotRead = infix("mod",
-    infix("-", infix("-", kk, lo), newLit(stages - 1)), newLit(stages))
-  let steadyBody = newStmtList()
-  steadyBody.add waitStmt(stages - 2)
-  steadyBody.add barrierCall
-  steadyBody.add fetchScope(steadySlotWrite, kk)
-  steadyBody.add commitStmt()
-  steadyBody.add loopScope(steadySlotRead, infix("-", kk, newLit(stages - 1)))
-  let steadyLoop = nnkForStmt.newTree(kk,
-    infix("..<", infix("+", lo, newLit(stages - 1)), hi), steadyBody)
-
-  let ifNBody = newStmtList(barrierCall, fillLoop, steadyLoop)
+  var drains = newStmtList()
   for d in countdown(stages - 2, 0):
-    let drainSlot = infix("mod",
-      infix("-", infix("-", n, newLit(1)), newLit(d)), newLit(stages))
-    let drainK = infix("-",
-      infix("-", infix("+", lo, n), newLit(1)), newLit(d))
-    let drainBody = newStmtList(
-      waitStmt(d),
-      barrierCall,
-      loopScope(drainSlot, drainK))
-    ifNBody.add nnkIfStmt.newTree(
-      nnkElifBranch.newTree(infix("<", newLit(d), u), drainBody))
-  ifNBody.add barrierCall
+    let dLit = newLit(d)
+    let drainWait = waitStmt(d)
+    drains.add quote do:
+      if `dLit` < `u`:
+        `drainWait`
+        `barrierSym`()
+        block:
+          let `slotId` {.inject.} = (`n` - 1 - `dLit`) mod `sLit`
+          let `kId` {.inject.} = `lo` + `n` - 1 - `dLit`
+          `loopBody`
 
-  let nDecl = newLetStmt(n, builtinCall("max", infix("-", hi, lo), newLit(0)))
-  let uDecl = newLetStmt(u, builtinCall("min", newLit(stages - 1), n))
+  let work = quote do:
+    block:
+      `barrierSym`()
+      `fill`
+      `steady`
+      `drains`
+      `barrierSym`()
 
-  result = nnkBlockStmt.newTree(newEmptyNode(), newStmtList(
-    newLetStmt(lo, hdr.lo),
-    newLetStmt(hi, hdr.hi),
-    nDecl,
-    uDecl,
-    secs.prologue,
-    nnkIfStmt.newTree(nnkElifBranch.newTree(infix(">", n, newLit(0)), ifNBody)),
-    secs.epilogue))
+  result = quote do:
+    block:
+      let `lo` = `hdrLo`
+      let `hi` = `hdrHi`
+      let `n` = max(`hi` - `lo`, 0)
+      let `u` = min(`sMinus1`, `n`)
+      const `headerStages` {.inject.} = `sLit`
+      `prologueBody`
+      if `n` > 0:
+        `work`
+      `epilogueBody`
