@@ -170,9 +170,11 @@ proc gemm_smem*[TAcc, TA, TB, BM, BN, BK, WM, WN, S](
       loop:
         var rA: tile(TA, aLayout)
         var rB: tile(TB, bLayout)
+        let aSlot = aStage(slot, _, _)
+        let bSlot = bStage(slot, _, _)
         for kStep in 0 ..< kSteps:
-          rA.loadLdsm(aStage(slot, _, _), mma, opA, laneID, (wr, kStep))
-          rB.loadLdsm(bStage(slot, _, _), mma, opB, laneID, (wc, kStep))
+          rA.loadLdsm(aSlot, mma, opA, laneID, (wr, kStep))
+          rB.loadLdsm(bSlot, mma, opB, laneID, (wc, kStep))
           mma.atom.gemm_tile(rD, rA, rB, rD)
       epilogue:
         if alpha != 1.0'f32:
