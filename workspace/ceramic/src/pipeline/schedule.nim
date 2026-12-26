@@ -1,8 +1,8 @@
 # Tattletale
 # Copyright (c) 2026 Mamy André-Ratsimbazafy
 # Licensed and distributed under either of
-#   * MIT license (license terms in the root directory or at http://opensource.org/licenses/MIT).
-#   * Apache v2 license (license terms in the root directory or at http://www.apache.org/licenses/LICENSE-2.0).
+#   * MIT license (license terms in the root directory or at http://opensource.org/licenses/MIT)
+#   * Apache v2 license (license terms in the root directory or at http://www.apache.org/licenses/LICENSE-2.0)
 # at your option. This file may not be copied, modified, or distributed except according to those terms.
 
 ## Pipeline schedule macro: fill, steady state and static drain ladder.
@@ -13,24 +13,9 @@ import workspace/ceramic/src/hardware/h_copy_dispatch
 import workspace/ceramic/src/hardware/h_copy_registry
 import ./sections
 
-macro pipelined*(slot: untyped, range: untyped, stages: static int, entryGuard: untyped = nil, body: untyped): untyped =
-  ## Runs `prologue`, `fetch`, `loop` and `epilogue` over a staged ring.
-  ##
-  ## Args:
-  ##   - slot: author identifier for the stage slot in `fetch` and `loop`
-  ##   - range: `k in lo ..< hi` with `lo` and `hi` evaluated once
-  ##   - stages: static stage count at least 2
-  ##   - entryGuard: runtime predicate for the entry barrier, unconditional when omitted
-  ##   - body: sections `prologue`, `fetch`, `loop`, `epilogue` in that order
-  ##
-  ## Invariant:
-  ##   - `n = max(hi - lo, 0)` and `u = min(stages - 1, n)`
-  ##   - `prologue` and `epilogue` run once without `slot` or `k`
-  ##   - `fetch` runs for fill and steady iterations while `loop` consumes
-  ##     each completed stage after its copy group wait
-  ##   - `stages >= 2` rejects `return`, `break`, `continue`, `defer` and sync
-  ##
-  ##   fill → steady fetch/loop → drain
+proc emitPipelined(
+    slot, range: NimNode, stages: int, body: NimNode,
+    barrierSym, entrySync: NimNode): NimNode {.compileTime.} =
   if stages < 2:
     failPipeline("stages = S must be at least 2, got " & $stages, body)
   if crucibleCompileTarget == ctCuda and stages - 2 > SM80_CP_ASYNC_WAIT_waitDepth:
@@ -54,7 +39,6 @@ macro pipelined*(slot: untyped, range: untyped, stages: static int, entryGuard: 
   let sLit = newLit(stages)
   let sMinus1 = newLit(stages - 1)
   let headerStages = ident("pipelineHeaderStages")
-  let barrierSym = bindSym"threadgroup_barrier"
 
   proc commitStmt(): NimNode {.compileTime.} =
     if crucibleCompileTarget == ctCuda:
@@ -107,13 +91,6 @@ macro pipelined*(slot: untyped, range: untyped, stages: static int, entryGuard: 
           let `kId` {.inject.} = `lo` + `n` - 1 - `dLit`
           `loopBody`
 
-  let entrySync =
-    if entryGuard.isNil() or entryGuard.kind == nnkNilLit:
-      quote do: `barrierSym`()
-    else:
-      quote do:
-        if `entryGuard`:
-          `barrierSym`()
   let work = quote do:
     block:
       `entrySync`
@@ -132,3 +109,32 @@ macro pipelined*(slot: untyped, range: untyped, stages: static int, entryGuard: 
       if `n` > 0:
         `work`
       `epilogueBody`
+
+macro pipelined*(slot: untyped, range: untyped, stages: static int, body: untyped): untyped =
+  ## Runs `prologue`, `fetch`, `loop` and `epilogue` over a staged ring.
+  ##
+  ## Args:
+  ##   - slot: author identifier for the stage slot in `fetch` and `loop`
+  ##   - range: `k in lo ..< hi` with `lo` and `hi` evaluated once
+  ##   - stages: static stage count at least 2
+  ##   - body: sections `prologue`, `fetch`, `loop`, `epilogue` in that order
+  ##
+  ## Invariant:
+  ##   - `n = max(hi - lo, 0)` and `u = min(stages - 1, n)`
+  ##   - `prologue` and `epilogue` run once without `slot` or `k`
+  ##   - `fetch` runs for fill and steady iterations while `loop` consumes
+  ##     each completed stage after its copy group wait
+  ##   - `stages >= 2` rejects `return`, `break`, `continue`, `defer` and sync
+  ##
+  ##   fill → steady fetch/loop → drain
+  let barrierSym = bindSym"threadgroup_barrier"
+  let entrySync = quote do: `barrierSym`()
+  emitPipelined(slot, range, stages, body, barrierSym, entrySync)
+
+macro pipelinedGuarded*(slot: untyped, range: untyped, stages: static int, entryGuard: untyped, body: untyped): untyped =
+  ## Runs `pipelined` with the entry barrier executed only when `entryGuard` is true.
+  let barrierSym = bindSym"threadgroup_barrier"
+  let entrySync = quote do:
+    if `entryGuard`:
+      `barrierSym`()
+  emitPipelined(slot, range, stages, body, barrierSym, entrySync)
