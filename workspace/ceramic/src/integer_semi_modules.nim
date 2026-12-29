@@ -377,3 +377,97 @@ func getStaticInt*(t: NimNode): int {.compileTime.} =
       DynamicSentinel
   else:
     DynamicSentinel
+
+# ═══════════════════════════════════════════════════════════════════════
+#  F2[V] binary-field stride scalar
+# ═══════════════════════════════════════════════════════════════════════
+#
+# F2[V] is the GF(2) stride scalar over the bit pattern V.
+# Addition is XOR and multiplication is carry-less.
+# Runtime coordinate products lower to `int` through `f2_mul`.
+
+type
+  F2*[V: static int] = object
+    ## Binary-field stride scalar with bit pattern V over GF(2).
+
+func clmul(a, b: int): int {.compileTime.} =
+  ## Carry-less product of two bit patterns over GF(2).
+  result = 0
+  var x = a
+  var y = b
+  while y != 0:
+    if (y and 1) != 0:
+      result = result xor x
+    x = x shl 1
+    y = y shr 1
+
+template `$`*[V: static int](x: F2[V]): string = "F" & $V
+
+template `===`*[V, U: static int](a: F2[V], b: F2[U]): bool = V == U
+template `===`*[V: static int](a: F2[V], b: static int): bool = V == b
+template `===`*[V: static int](a: static int, b: F2[V]): bool = a == V
+template `===`*[V: static int](a: F2[V], b: int): bool = V == b
+template `===`*[V: static int](a: int, b: F2[V]): bool = a == V
+
+template genF2CmpOp(op: untyped): untyped =
+  template op*[V, U: static int](a: F2[V], b: F2[U]): static bool = op(V, U)
+  template op*[V: static int](a: F2[V], b: static int): static bool = op(V, b)
+  template op*[V: static int](a: static int, b: F2[V]): static bool = op(a, V)
+  template op*[V: static int](a: F2[V], b: int): bool = op(V, b)
+  template op*[V: static int](a: int, b: F2[V]): bool = op(a, V)
+
+genF2CmpOp(`<`)
+genF2CmpOp(`<=`)
+genF2CmpOp(`>`)
+genF2CmpOp(`>=`)
+
+template `+`*[V, U: static int](a: F2[V], b: F2[U]): auto = F2[(V xor U)]()
+template `-`*[V, U: static int](a: F2[V], b: F2[U]): auto = a + b
+template `-`*[V: static int](a: F2[V]): auto = a
+
+template `*`*[V, U: static int](a: F2[V], b: F2[U]): auto = F2[clmul(V, U)]()
+template `*`*[V: static int](a: F2[V], b: static int): auto = F2[clmul(V, b)]()
+template `*`*[V: static int](a: static int, b: F2[V]): auto = F2[clmul(a, V)]()
+template `*`*[V, U: static int](a: F2[V], b: Int[U]): auto = F2[clmul(V, U)]()
+template `*`*[V, U: static int](a: Int[V], b: F2[U]): auto = F2[clmul(V, U)]()
+
+template abs*[V: static int](x: F2[V]): auto = x
+template unit*[V: static int](_: F2[V]): F2[1] = F2[1]()
+template toInt*[V: static int](x: F2[V]): int = V
+template constVal*[V: static int](_: F2[V]): int = V
+
+template f2_mul*(x: int, c: static int): int =
+  ## Carry-less multiply a runtime integer expression by a static bit pattern.
+  block:
+    let tmp = x
+    var acc = 0
+    staticFor bit, 0, sizeof(int) * 8:
+      when ((c shr bit) and 1) != 0:
+        acc = acc xor (tmp shl bit)
+    acc
+
+func isF2Ty*(n: NimNode): bool {.compileTime.} =
+  ## True for an F2[V] type or constructor node.
+  if n == nil:
+    return false
+  var t = n
+  if t.kind in {nnkObjConstr, nnkCall} and t.len > 0 and t[0].kind == nnkBracketExpr:
+    t = t[0]
+  if t.kind == nnkSym:
+    t = t.getTypeInst()
+  if t.kind in {nnkCall, nnkBracketExpr} and t.len == 2 and t[0].eqIdent("typeDesc"):
+    t = t[1]
+  t.kind == nnkBracketExpr and t.len == 2 and t[0].eqIdent("F2")
+
+func getF2StaticInt*(n: NimNode): int {.compileTime.} =
+  ## Static bit pattern of an F2[V] type or constructor node.
+  if not isF2Ty(n):
+    return DynamicSentinel
+  var t = n
+  if t.kind in {nnkObjConstr, nnkCall} and t.len > 0 and t[0].kind == nnkBracketExpr:
+    t = t[0]
+  if t.kind == nnkSym:
+    t = t.getTypeInst()
+  if t.kind in {nnkCall, nnkBracketExpr} and t.len == 2 and t[0].eqIdent("typeDesc"):
+    t = t[1]
+  t[1].getStaticInt()
