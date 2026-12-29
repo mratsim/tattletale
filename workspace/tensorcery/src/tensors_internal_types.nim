@@ -11,7 +11,7 @@ import std/macros
 import std/typetraits
 import workspace/crucible
 import workspace/ceramic
-import workspace/ceramic/src/macros/static_for
+import workspace/macroutils
 import workspace/iface
 import workspace/design_by_contract
 import ./tensors_public_types

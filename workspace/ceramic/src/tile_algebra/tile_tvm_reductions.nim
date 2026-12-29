@@ -11,7 +11,7 @@ import workspace/ceramic/src/integer_semi_modules
 import workspace/ceramic/src/int_tuples
 import workspace/ceramic/src/int_tuples/int_tuples_compiletime
 import workspace/ceramic/src/layout_algebra
-import workspace/ceramic/src/macros/static_for
+import workspace/macroutils
 import ./tiles
 import ./tile_matmul
 

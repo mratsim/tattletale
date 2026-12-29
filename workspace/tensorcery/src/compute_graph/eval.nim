@@ -11,7 +11,7 @@
 import std/[macros, macrocache, tables, sets, algorithm, strutils]
 import workspace/crucible
 import workspace/iface
-import ../macros/ast_rebuilder
+import workspace/macroutils
 import ../tensors_internals
 import ../tensors_internal_types
 import ./metrics

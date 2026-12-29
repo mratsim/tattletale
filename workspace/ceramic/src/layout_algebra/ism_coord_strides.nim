@@ -9,8 +9,7 @@ import std/macros
 import std/strutils
 import std/typetraits
 import workspace/ceramic/src/int_tuples
-import workspace/ceramic/src/macros/replace_nodes
-
+import workspace/macroutils
 # ═══════════════════════════════════════════════════════════════
 #   Integer Semi-Module - Coordinate Strides
 # ═══════════════════════════════════════════════════════════════

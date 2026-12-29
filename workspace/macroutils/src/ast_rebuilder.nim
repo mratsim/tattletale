@@ -1,5 +1,6 @@
-# Tattletale
-# Copyright (c) 2026 Mamy André-Ratsimbazafy
+# Constantine
+# Copyright (c) 2018-2019    Status Research & Development GmbH
+# Copyright (c) 2020-Present Mamy André-Ratsimbazafy
 # Licensed and distributed under either of
 #   * MIT license (license terms in the root directory or at http://opensource.org/licenses/MIT).
 #   * Apache v2 license (license terms in the root directory or at http://www.apache.org/licenses/LICENSE-2.0).
@@ -14,8 +15,8 @@ proc rebuildUntypedAst*(ast: NimNode, dropRootStmtList = false): NimNode =
   ##
   ## Returns:
   ## - The untyped rebuild of `ast`.
-  ## - With `dropRootStmtList`, the root StmtList is dropped when it wraps
-  ##   the typed AST from early symbol resolution.
+  ## - `dropRootStmtList`: drops the root StmtList when it wraps the typed
+  ##   AST from early symbol resolution.
   proc rebuild(node: NimNode): NimNode =
     proc defaultMultipleChildren(node: NimNode): NimNode =
       var rTree = node.kind.newTree()

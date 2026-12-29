@@ -15,7 +15,7 @@ import workspace/ceramic/src/int_tuples/int_tuples_transforms
 import workspace/ceramic/src/int_tuples/int_tuples_zips
 import workspace/ceramic/src/int_tuples/int_tuples_streams
 import workspace/ceramic/src/int_tuples/int_tuples_unsanctioned_helpers
-import workspace/ceramic/src/macros/eval_once_as as eval_once
+import workspace/macroutils/src/eval_once_as as eval_once
 
 export ism
 export int_tuples_compiletime

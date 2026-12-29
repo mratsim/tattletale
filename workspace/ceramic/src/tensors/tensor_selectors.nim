@@ -11,7 +11,7 @@ import workspace/ceramic/src/layout_algebra
 import workspace/ceramic/src/layout_algebra/layout_compiletime
 import std/macros
 
-import workspace/ceramic/src/macros/varargs_to_par
+import workspace/macroutils
 import workspace/ceramic/src/int_tuples
 import ./tensor_datatypes
 

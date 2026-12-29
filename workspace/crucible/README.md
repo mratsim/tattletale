@@ -184,7 +184,6 @@ workspace/crucible/
       nvidia_abi.nim              CUDA driver + NVRTC bindings
       nvidia_paths.nim            CUDA library discovery
       objc_abi.nim                libobjc msgSend bridge (Metal's host API)
-    macros/ast_rebuilder.nim
   tests/
     ir/                           IR-level tests (pure Nim, no engine)
     codegen/

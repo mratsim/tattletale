@@ -13,7 +13,7 @@
 ##     workspace/tensorcery/tests/macros/t_ast_rebuilder_addr_choice.nim
 
 import std/[macros, os]
-import workspace/tensorcery/src/macros/ast_rebuilder
+import workspace/macroutils
 
 macro addrChoiceRebuilds(): bool =
   ## `addr x` with the callee still a resolved symbol choice
