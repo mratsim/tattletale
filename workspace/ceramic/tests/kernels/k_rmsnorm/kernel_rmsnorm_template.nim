@@ -12,7 +12,7 @@ import workspace/ceramic/src/int_tuples/int_tuples_streams
 import workspace/ceramic/src/layout_algebra
 import workspace/ceramic/src/layout_algebra/layout_compiletime
 import workspace/ceramic/src/tensors
-import workspace/ceramic/src/macros/static_for
+import workspace/macroutils
 import workspace/ceramic/src/tile_algebra
 import workspace/ceramic/tests/ceramic_testutils
 import workspace/ceramic/src/kernels/k_tile_rmsnorm

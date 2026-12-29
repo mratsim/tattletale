@@ -26,7 +26,7 @@ import workspace/crucible
 import workspace/ceramic/src/int_tuples
 import workspace/ceramic/src/layout_algebra
 import workspace/ceramic/src/tensors
-import workspace/ceramic/src/macros/static_for
+import workspace/macroutils
 import workspace/ceramic/src/tile_algebra
 import workspace/ceramic/src/hardware/h_mma_registry
 import workspace/ceramic/src/hardware/h_mma_properties

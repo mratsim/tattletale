@@ -13,7 +13,7 @@
 
 import std/[macros, math, random]
 import workspace/crucible
-import workspace/ceramic/src/macros/varargs_to_par
+import workspace/macroutils
 import workspace/ceramic/src/int_tuples
 import workspace/ceramic/src/tensors
 import workspace/ceramic/src/layout_algebra

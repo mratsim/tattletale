@@ -7,8 +7,7 @@
 # at your option. This file may not be copied, modified, or distributed except according to those terms.
 
 import std/macros
-import workspace/crucible/src/macros/ast_rebuilder
-
+import workspace/macroutils
 # ############################################################
 #
 #                     Binding utilities

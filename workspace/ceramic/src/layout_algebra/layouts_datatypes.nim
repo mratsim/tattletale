@@ -9,7 +9,7 @@
 
 import std/macros
 import std/typetraits
-import workspace/ceramic/src/macros/static_for
+import workspace/macroutils
 import workspace/ceramic/src/int_tuples
 import workspace/ceramic/src/int_tuples/int_tuples_streams
 import workspace/ceramic/src/layout_algebra/ism_coord_strides
