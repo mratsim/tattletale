@@ -7,7 +7,49 @@
 ##     --outdir:build/tests --nimcache:nimcache/tests \
 ##     workspace/crucible/tests/codegen/cuda/functions/t_cuda_addr_space_addr_of_pointer.nim
 
+import std/macros
 import workspace/crucible
+import workspace/crucible/src/crucible_internal_compiler
+
+proc addrOfPointerTypes(p: ptr UncheckedArray[uint32], outp: ptr UncheckedArray[uint32]) {.global.} =
+  var tmp = p
+  let pp = addr tmp
+  let raw = cast[ptr uint32](tmp)
+  outp[0] = raw[] + pp[][0]
+
+macro checkAddrOfPointerTypes(fn: typed): untyped =
+  let impl = if fn.kind == nnkProcDef: fn else: fn.getImpl()
+  var fe: CirFrontend
+  discard lowerNimAst(fe, impl)
+  let m = fe.finish()
+  var reg = PassRegistry()
+  reg.registerGpuPasses(cgCuda)
+  reg.runPasses(m)
+  var checked = 0
+  for procDef in m.procs:
+    var paramSpace = caDevice
+    if procDef.params.len > 0 and procDef.params[0].typ != nil and
+        procDef.params[0].typ.kind == ctAptr:
+      paramSpace = procDef.params[0].typ.addressSpace
+    for s in procDef.body:
+      if s.kind != sVar:
+        continue
+      case s.name
+      of "pp":
+        doAssert s.declType != nil and s.declType.kind == ctPtr
+        doAssert s.declType.addressSpace == caThread
+        doAssert s.declType.pElem != nil and s.declType.pElem.kind == ctAptr
+        doAssert s.declType.pElem.addressSpace == paramSpace
+        checked.inc
+      of "raw":
+        doAssert s.declType != nil and s.declType.kind == ctPtr
+        doAssert s.declType.addressSpace == paramSpace
+        doAssert s.declType.pElem != nil and s.declType.pElem.kind == ctUint
+      else: discard
+  doAssert checked >= 1, "no proc carried the addr-of pointer local"
+  result = newStmtList()
+
+checkAddrOfPointerTypes(addrOfPointerTypes)
 
 proc readTmpValue(p: ptr UncheckedArray[uint32]): uint32 {.device.} =
   var tmp = p

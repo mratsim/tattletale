@@ -28,13 +28,11 @@ type
     ## - `templates` contains pristine pre-rewrite bodies
     ## - `clonesByKey` maps callee and arg types to clones
     ## - `clonesByName` checks collisions and `clonesByOrigin` groups clones for placement
-    ## - `globalSpaces` maps program-scope declarations to their address space
     types: seq[CirType]
     procsByName: Table[string, CirProc]
     templates: Table[string, seq[CirStmt]]
     clonesByKey, clonesByName: Table[string, CirProc]
     clonesByOrigin: Table[string, seq[CirProc]]
-    globalSpaces: Table[string, AddressSpace]
   BodyRewrite = object
     env: Table[string, CirType]
     vars: Table[string, CirStmt]
@@ -137,7 +135,7 @@ proc exprSpace(e: CirExpr): tuple[found: bool, space: AddressSpace] =
     let ts = typeSpace(e.getExprType())
     return (if ts.found: ts else: exprSpace(e.dotBase))
   of eCast, eConv:
-    let ts = typeSpace(e.getExprType())
+    let ts = typeSpace(e.castType)
     return (if ts.found: ts else: exprSpace(e.castOperand))
   of eAddr: return typeSpace(e.addrType)
   of eAdd, eSub, eMul, eDiv, eMod, eShl, eShr, eBitAnd, eBitOr, eBitXor:
@@ -150,7 +148,7 @@ proc exprSpace(e: CirExpr): tuple[found: bool, space: AddressSpace] =
 
 proc storageSpace(r: var BodyRewrite, e: CirExpr): tuple[found: bool, space: AddressSpace] =
   ## Returns the address space of the storage an lvalue operand references.
-  ## A local or parameter references its declaration storage.
+  ## Locals and parameters reference thread-local storage.
   ## A dereference or element read references the memory its pointer base addresses.
   if e.isNil():
     return (false, caDevice)
@@ -158,9 +156,9 @@ proc storageSpace(r: var BodyRewrite, e: CirExpr): tuple[found: bool, space: Add
   of eSym:
     if r.vars.hasKey(e.name):
       return (true, r.vars[e.name].addressSpace)
-    if r.ctx.globalSpaces.hasKey(e.name):
-      return (true, r.ctx.globalSpaces[e.name])
-    return (true, caThread)
+    if r.env.hasKey(e.name):
+      return (true, caThread)
+    return (false, caDevice)
   of eDot: return storageSpace(r, e.dotBase)
   of eDeref:
     let ts = typeSpace(e.derefOperand.getExprType())
@@ -331,8 +329,8 @@ proc rewriteAsgn(s: CirStmt, r: var BodyRewrite, blockId: int, outSeq: var seq[C
       r.touched.incl(origName)
       outSeq.add s
       return
-    let decl = r.vars.getOrDefault(active)
-    let canRetype = active == origName and decl != nil and decl.init == nil and
+    let decl = r.vars[active]
+    let canRetype = active == origName and decl.init == nil and
       r.declBlock.getOrDefault(active, -1) == blockId and origName notin r.touched
     if canRetype:
       r.env[active] = rhsT
@@ -343,13 +341,10 @@ proc rewriteAsgn(s: CirStmt, r: var BodyRewrite, blockId: int, outSeq: var seq[C
       outSeq.add s
       return
     let fresh = r.binder.claimTempName(origName)
-    let space = if decl != nil: decl.addressSpace else: caThread
-    let newVar = varD(fresh, rhsT, s.rhs, space)
+    let newVar = varD(fresh, rhsT, s.rhs, decl.addressSpace)
     r.env[fresh] = rhsT
     r.vars[fresh] = newVar
     r.declBlock[fresh] = blockId
-    r.touched.incl(fresh)
-    r.touched.incl(origName)
     r.renames[origName] = fresh
     outSeq.add newVar
     return
@@ -425,9 +420,6 @@ proc instantiateAddressSpaceGenericsPass(m: CirModule) =
   ## Specializes module callees whose pointer leaves bind another address space. Emits originals in input order, clones after their origin.
   var ctx = InstantiateCtx(types: m.types)
   let originals = m.procs
-  for g in m.globals:
-    if g.kind == sVar:
-      ctx.globalSpaces[g.name] = g.addressSpace
   for fn in originals:
     ctx.procsByName[fn.name] = fn
     ctx.templates[fn.name] = cloneStmts(fn.body)

@@ -59,6 +59,8 @@ proc runTest() =
   engine.copyToHostFromDevice(outp, outpDev)
   doAssert outp[0] == 10'u32, "global view sum: " & $outp[0]
   doAssert outp[1] == 50'u32, "shared view sum: " & $outp[1]
+  let zero: array[2, uint32] = [0'u32, 0'u32]
+  engine.copyToDeviceFromHost(outpDev, zero)
   engine.launchKernel<<(grid: (1, 1), blk: (4, 1))>>("reassignKernel", outpDev, (inpDev,))
   engine.copyToHostFromDevice(outp, outpDev)
   doAssert outp[0] == 10'u32, "global view before reassignment: " & $outp[0]
