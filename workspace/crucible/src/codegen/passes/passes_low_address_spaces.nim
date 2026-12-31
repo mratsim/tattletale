@@ -20,9 +20,19 @@ func registerInstantiateAddressSpaceGenerics*(reg: var PassRegistry) =
 
 type
   LeafBind = object
+    ## One formal pointer leaf bound to the actual space at a call site.
+    ## `rootShape` and `path` locate the leaf occurrence in the formal type.
+    path: string
     kind: CirTypeKind
     formalSpace, actualSpace: AddressSpace
     shape: string
+    rootShape: string
+  AggStepKind = enum
+    asField
+    asArrayElem
+  AggStep = object
+    kind: AggStepKind
+    fieldName: string
   InstantiateCtx = ref object
     ## Per-pass clone state.
     ## - `templates` contains pristine pre-rewrite bodies
@@ -39,6 +49,7 @@ type
     renames: Table[string, string]
     declBlock: Table[string, int]
     touched: HashSet[string]
+    addressTaken: HashSet[string]
     binder: TempBinder
     nextBlock: int
     binds: seq[LeafBind]
@@ -46,6 +57,8 @@ type
     fn: CirProc
     sourceName: string
     clone: bool
+    inferRet: bool
+    observedReturns: seq[CirType]
 
 func typeKey(t: CirType, withSpaces, withNames: bool): string =
   ## Serializes types. Struct fields always appear, spaces appear under `withSpaces`, and struct names appear under `withNames`.
@@ -64,22 +77,24 @@ func typeKey(t: CirType, withSpaces, withNames: bool): string =
   of ctSpan: result = "span" & (if withSpaces: ":" & $t.sSpace else: "") & "<" & typeKey(t.sElem, withSpaces, withNames) & ">"
   of ctProc: result = "proc(" & t.params.mapIt(typeKey(it, withSpaces, withNames)).join(",") & ")->" & typeKey(t.ret, withSpaces, withNames)
 
-proc collectBinds(f, a: CirType, binds: var seq[LeafBind], changed: var bool) =
+proc collectBinds(f, a: CirType, path, rootShape: string, binds: var seq[LeafBind], changed: var bool) =
   case f.kind
   of ctPtr, ctAptr:
-    binds.add LeafBind(kind: f.kind, formalSpace: f.addressSpace, actualSpace: a.addressSpace, shape: typeKey(f, false, false))
+    binds.add LeafBind(path: path, kind: f.kind,
+      formalSpace: f.addressSpace, actualSpace: a.addressSpace,
+      shape: typeKey(f, false, false), rootShape: rootShape)
     changed = changed or f.addressSpace != a.addressSpace
-    collectBinds(f.pElem, a.pElem, binds, changed)
+    collectBinds(f.pElem, a.pElem, path & "*", rootShape, binds, changed)
   of ctStruct:
     for i in 0 ..< f.fields.len:
-      collectBinds(f.fields[i].typ, a.fields[i].typ, binds, changed)
-  of ctArray: collectBinds(f.aElem, a.aElem, binds, changed)
+      collectBinds(f.fields[i].typ, a.fields[i].typ, path & "." & f.fields[i].name, rootShape, binds, changed)
+  of ctArray: collectBinds(f.aElem, a.aElem, path & "[]", rootShape, binds, changed)
   else: discard
 
 proc bindLeaves(formal, actual: CirType, binds: var seq[LeafBind], changed: var bool): bool =
   if typeKey(formal, false, false) != typeKey(actual, false, false):
     return false
-  collectBinds(formal, actual, binds, changed)
+  collectBinds(formal, actual, "", typeKey(formal, false, false), binds, changed)
   true
 
 proc internStruct(ctx: InstantiateCtx, fields: seq[CirField]): CirType =
@@ -97,25 +112,41 @@ proc internStruct(ctx: InstantiateCtx, fields: seq[CirField]): CirType =
 proc keepOrIntern(ctx: InstantiateCtx, orig: CirType, fields: seq[CirField]): CirType =
   result = if fields.zip(orig.fields).allIt(sameType(it[0].typ, it[1].typ)): orig else: internStruct(ctx, fields)
 
-proc respaceType(t: CirType, binds: seq[LeafBind], ctx: InstantiateCtx, owner: string, strict: bool): CirType =
+proc matchSpace(t: CirType, path, rootShape: string, binds: seq[LeafBind]): tuple[found, conflict: bool, space: AddressSpace] =
+  var found = false
+  var conflict = false
+  var space = t.addressSpace
+  for b in binds:
+    if b.rootShape == rootShape and b.path == path and
+        b.kind == t.kind and b.formalSpace == t.addressSpace:
+      if found and b.actualSpace != space:
+        conflict = true
+      found = true
+      space = b.actualSpace
+  if found:
+    return (true, conflict, space)
+  let shape = typeKey(t, false, false)
+  for b in binds:
+    if b.kind == t.kind and b.formalSpace == t.addressSpace and b.shape == shape:
+      if found and b.actualSpace != space:
+        conflict = true
+      found = true
+      space = b.actualSpace
+  (found, conflict, space)
+
+proc respaceType(t: CirType, binds: seq[LeafBind], ctx: InstantiateCtx, path, rootShape: string): CirType =
   case t.kind
   of ctVoid, ctBool, ctString, ctInt, ctUint, ctFloat, ctBf16, ctVector, ctSpan, ctProc: return t
   of ctPtr, ctAptr:
     var space = t.addressSpace
-    var seen = false
-    let shape = typeKey(t, false, false)
-    for b in binds:
-      if b.kind == t.kind and b.formalSpace == t.addressSpace and b.shape == shape:
-        if seen and b.actualSpace != space:
-          if strict:
-            raiseAssert("ambiguous address-space leaf for '" & owner & "' shape " & shape)
-          return t
-        seen = true
-        space = b.actualSpace
-    let elem = respaceType(t.pElem, binds, ctx, owner, strict)
+    let m = matchSpace(t, path, rootShape, binds)
+    if m.found and not m.conflict:
+      space = m.space
+    let elem = respaceType(t.pElem, binds, ctx, path & "*", rootShape)
     result = if t.kind == ctPtr: tPtr(space, elem) else: tAptr(space, elem)
-  of ctArray: result = tArray(t.aN, respaceType(t.aElem, binds, ctx, owner, strict))
-  of ctStruct: result = keepOrIntern(ctx, t, t.fields.mapIt(fld(it.name, respaceType(it.typ, binds, ctx, owner, strict))))
+  of ctArray: result = tArray(t.aN, respaceType(t.aElem, binds, ctx, path & "[]", rootShape))
+  of ctStruct:
+    result = keepOrIntern(ctx, t, t.fields.mapIt(fld(it.name, respaceType(it.typ, binds, ctx, path & "." & it.name, rootShape))))
 
 proc typeSpace(t: CirType): tuple[found: bool, space: AddressSpace] =
   ## Returns the pointer leaf's address space. `space` is a `caDevice` placeholder when `found` is false.
@@ -174,7 +205,7 @@ proc storageSpace(r: var BodyRewrite, e: CirExpr): tuple[found: bool, space: Add
 proc respace(r: var BodyRewrite, t: CirType): CirType =
   if t.isNil():
     return t
-  respaceType(t, r.binds, r.ctx, r.fn.name, false)
+  respaceType(t, r.binds, r.ctx, "", typeKey(t, false, false))
 
 proc reconcileStored(r: var BodyRewrite, current, derived: CirType): CirType =
   if derived != nil and typeKey(derived, false, false) == typeKey(current, false, false):
@@ -189,12 +220,38 @@ proc rewriteChildren(e: CirExpr, r: var BodyRewrite) =
 
 proc rewriteStmtsList(body: var seq[CirStmt], r: var BodyRewrite, blockId: int)
 
-proc rewriteStmts(body: var seq[CirStmt], fn: CirProc, binds: seq[LeafBind], ctx: InstantiateCtx, sourceName: string, isClone: bool)
+proc rewriteStmts(body: var seq[CirStmt], fn: CirProc, binds: seq[LeafBind], ctx: InstantiateCtx, sourceName: string, isClone: bool, inferRet: bool): seq[CirType]
+
+proc addressTakenTarget(r: var BodyRewrite, operand: CirExpr): string =
+  ## Returns the active name of the local whose storage slot `operand` addresses.
+  ## A pointer base reaches its pointee, not the local's slot.
+  if operand.isNil():
+    return ""
+  case operand.kind
+  of eSym:
+    let active = r.renames.getOrDefault(operand.name, operand.name)
+    if r.vars.hasKey(active):
+      return active
+    ""
+  of eDot:
+    addressTakenTarget(r, operand.dotBase)
+  of eAt, ePat:
+    let base = if operand.kind == eAt: operand.atBase else: operand.patBase
+    let bt = if base != nil: base.getExprType() else: nil
+    if bt != nil and bt.kind == ctArray:
+      addressTakenTarget(r, base)
+    else:
+      ""
+  else: ""
 
 proc respaceTarget(r: var BodyRewrite, t: CirType, operand: CirExpr, isAddr: bool): CirType =
   let before = operand.getExprType()
   rewriteExpr(operand, r)
   let after = operand.getExprType()
+  if isAddr:
+    let taken = addressTakenTarget(r, operand)
+    if taken.len > 0:
+      r.addressTaken.incl(taken)
   if t != nil and t.kind in {ctPtr, ctAptr} and (r.clone or (before != nil and after != nil and not sameType(before, after))):
     if isAddr:
       var result = t
@@ -212,6 +269,116 @@ proc pickFieldType(e: CirExpr, f: CirField, r: var BodyRewrite): CirType =
   let matched = e.kvFields.filterIt(it.name == f.name).mapIt(it.value.getExprType()).filterIt(it != nil and typeKey(it, false, false) == typeKey(f.typ, false, false))
   result = if matched.len > 0: matched[0] else: r.respace(f.typ)
 
+proc retypeAtPath(ctx: InstantiateCtx, t: CirType, steps: seq[AggStep], idx: int, newLeaf: CirType): CirType =
+  if idx == steps.len:
+    return newLeaf
+  if t.isNil():
+    return t
+  let step = steps[idx]
+  case t.kind
+  of ctStruct:
+    if step.kind != asField:
+      return t
+    var fields: seq[CirField] = @[]
+    var hit = false
+    for f in t.fields:
+      if f.name == step.fieldName:
+        fields.add fld(f.name, retypeAtPath(ctx, f.typ, steps, idx + 1, newLeaf))
+        hit = true
+      else:
+        fields.add fld(f.name, f.typ)
+    if not hit:
+      return t
+    result = keepOrIntern(ctx, t, fields)
+  of ctArray:
+    if step.kind != asArrayElem:
+      return t
+    result = tArray(t.aN, retypeAtPath(ctx, t.aElem, steps, idx + 1, newLeaf))
+  else: result = t
+
+proc emitAggregateCopies(outSeq: var seq[CirStmt], oldBase, newBase: CirExpr, oldT, newT: CirType, steps: seq[AggStep], idx: int) =
+  if oldT.kind != ctStruct or newT.kind != ctStruct:
+    return
+  for i in 0 ..< oldT.fields.len:
+    let fOld = oldT.fields[i]
+    let fNew = newT.fields[i]
+    let onPath = idx < steps.len and steps[idx].kind == asField and steps[idx].fieldName == fOld.name
+    if onPath:
+      if idx + 1 == steps.len:
+        continue
+      if fOld.typ.kind == ctStruct and fNew.typ.kind == ctStruct:
+        emitAggregateCopies(outSeq, dotE(oldBase, fOld.name), dotE(newBase, fNew.name), fOld.typ, fNew.typ, steps, idx + 1)
+    else:
+      outSeq.add asgnS(dotE(newBase, fOld.name), dotE(oldBase, fOld.name))
+
+proc aggregatePath(r: var BodyRewrite, e: CirExpr, steps: var seq[AggStep], leafType: var CirType): bool =
+  ## Resolves a storage access chain rooted at a local aggregate variable.
+  ## A struct field or array element keeps the path inside the local.
+  ## A pointer base leaves it.
+  case e.kind
+  of eSym:
+    let active = r.renames.getOrDefault(e.name, e.name)
+    let t = if r.env.hasKey(active): r.env[active] else: e.typ
+    if not r.vars.hasKey(active):
+      return false
+    leafType = t
+    true
+  of eDot:
+    if not aggregatePath(r, e.dotBase, steps, leafType):
+      return false
+    if leafType == nil or leafType.kind != ctStruct:
+      return false
+    var found: CirType = nil
+    for f in leafType.fields:
+      if f.name == e.fieldName:
+        found = f.typ
+        break
+    if found == nil:
+      return false
+    steps.add AggStep(kind: asField, fieldName: e.fieldName)
+    leafType = found
+    true
+  of eAt, ePat:
+    let base = if e.kind == eAt: e.atBase else: e.patBase
+    if not aggregatePath(r, base, steps, leafType):
+      return false
+    if leafType != nil and leafType.kind == ctArray:
+      steps.add AggStep(kind: asArrayElem)
+      leafType = leafType.aElem
+      return true
+    false
+  else: false
+
+proc cloneParams(calleeProc: CirProc, args: seq[CirExpr], skipped: seq[bool]): seq[CirParam] =
+  result = @[]
+  for i, p in calleeProc.params:
+    var tp = p.typ
+    if not skipped[i]:
+      tp = args[i].getExprType()
+    result.add CirParam(name: p.name, typ: tp, varParam: p.varParam, passByRef: p.passByRef)
+
+proc finalizeCloneReturn(target, calleeProc: CirProc, observed: seq[CirType]): CirType =
+  let formalShape = typeKey(calleeProc.ret, false, false)
+  var unique: seq[CirType] = @[]
+  for t in observed:
+    if t.isNil():
+      continue
+    if typeKey(t, false, false) != formalShape:
+      raiseAssert("clone '" & target.name & "' returns shape " & typeKey(t, false, false) & " expected " & formalShape)
+    var seen = false
+    for u in unique:
+      if sameType(u, t):
+        seen = true
+        break
+    if not seen:
+      unique.add t
+  if unique.len > 1:
+    raiseAssert("clone '" & target.name & "' returns conflicting address-space types: " &
+      unique.mapIt(typeKey(it, true, true)).join(" and "))
+  if unique.len == 1:
+    return unique[0]
+  calleeProc.ret
+
 proc rewriteCall(callee: CirExpr, args: seq[CirExpr], ctx: InstantiateCtx, validate: bool, sourceName: string) =
   if callee.kind != eSym or callee.builtin:
     return
@@ -224,9 +391,15 @@ proc rewriteCall(callee: CirExpr, args: seq[CirExpr], ctx: InstantiateCtx, valid
   var binds: seq[LeafBind]
   var changed = false
   var allSame = true
+  var skipped = newSeq[bool](calleeProc.params.len)
   for i in 0 ..< calleeProc.params.len:
     let formal = calleeProc.params[i].typ
     let argT = args[i].getExprType()
+    if calleeProc.params[i].passByRef and
+        (formal.isNil() or argT.isNil() or typeKey(formal, false, false) != typeKey(argT, false, false)):
+      # OpenCL's by-ref lowering passes a pointer in place of the value formal.
+      skipped[i] = true
+      continue
     if not bindLeaves(formal, argT, binds, changed):
       raiseAssert("call '" & callee.name & "' formal " & $i & " shape " & typeKey(formal, false, false) & " mismatch " & typeKey(argT, false, false))
     allSame = allSame and sameType(formal, argT)
@@ -241,24 +414,28 @@ proc rewriteCall(callee: CirExpr, args: seq[CirExpr], ctx: InstantiateCtx, valid
     let name = callee.name & "_" & base58Short(typeIdentityHash(key))
     if ctx.procsByName.hasKey(name) or ctx.clonesByName.hasKey(name):
       raiseAssert("clone name '" & name & "' collides with an existing proc")
-    var params: seq[CirParam] = @[]
-    for p in calleeProc.params:
-      params.add CirParam(name: p.name, typ: p.typ, varParam: p.varParam, passByRef: p.passByRef)
-    for i in 0 ..< params.len:
-      params[i].typ = args[i].getExprType()
-    let ret = respaceType(calleeProc.ret, binds, ctx, calleeProc.name, true)
-    target = CirProc(name: name, params: params, ret: ret, isGlobalFn: calleeProc.isGlobalFn, inline: calleeProc.inline, exportName: calleeProc.exportName, workgroup: calleeProc.workgroup)
+    let params = cloneParams(calleeProc, args, skipped)
+    target = CirProc(name: name, params: params, ret: calleeProc.ret, isGlobalFn: calleeProc.isGlobalFn, inline: calleeProc.inline, exportName: calleeProc.exportName, workgroup: calleeProc.workgroup)
     ctx.clonesByKey[key] = target
     ctx.clonesByName[name] = target
     ctx.clonesByOrigin.mgetOrPut(calleeProc.name, @[]).add target
     var body = cloneStmts(ctx.templates[calleeProc.name])
     target.body = body
-    rewriteStmts(body, target, binds, ctx, calleeProc.name, true)
+    let observed = rewriteStmts(body, target, binds, ctx, calleeProc.name, true, true)
+    let finalRet = finalizeCloneReturn(target, calleeProc, observed)
+    target.ret = finalRet
+    if not sameType(finalRet, calleeProc.ret):
+      var body2 = cloneStmts(ctx.templates[calleeProc.name])
+      target.body = body2
+      discard rewriteStmts(body2, target, binds, ctx, calleeProc.name, true, false)
+      body = body2
     target.body = body
   callee.name = target.name
   callee.typ = freshProcType(target.params.mapIt(it.typ), target.ret)
   if validate:
     for i in 0 ..< args.len:
+      if skipped[i]:
+        continue
       if not sameType(args[i].getExprType(), target.params[i].typ):
         raiseAssert("call to clone '" & target.name & "' from '" & sourceName & "' arg " & $i & " mismatches formal")
 
@@ -312,8 +489,56 @@ proc rewriteExpr(e: CirExpr, r: var BodyRewrite) =
 
 proc rewriteAsgn(s: CirStmt, r: var BodyRewrite, blockId: int, outSeq: var seq[CirStmt]) =
   if s.lhs.kind != eSym:
-    rewriteExpr(s.lhs, r)
+    let rootE = exprRootSym(s.lhs)
+    let rootSource = if rootE != nil: rootE.name else: ""
+    let rootTouchedBefore = rootSource.len > 0 and rootSource in r.touched
     rewriteExpr(s.rhs, r)
+    rewriteExpr(s.lhs, r)
+    let rhsT = s.rhs.getExprType()
+    var steps: seq[AggStep] = @[]
+    var leafT: CirType = nil
+    if rootSource.len > 0 and aggregatePath(r, s.lhs, steps, leafT):
+      if leafT != nil and rhsT != nil and
+          leafT.kind in {ctPtr, ctAptr} and rhsT.kind in {ctPtr, ctAptr} and
+          typeKey(leafT, false, false) == typeKey(rhsT, false, false) and
+          not sameType(leafT, rhsT):
+        let rootActive = r.renames.getOrDefault(rootSource, rootSource)
+        let curRootT = if r.env.hasKey(rootActive): r.env[rootActive] else: nil
+        if curRootT != nil:
+          let newRootT = retypeAtPath(r.ctx, curRootT, steps, 0, rhsT)
+          if not sameType(newRootT, curRootT):
+            let decl = r.vars.getOrDefault(rootActive)
+            let isResultInfer = rootSource == "result" and r.inferRet
+            let canRetype = decl != nil and rootActive == rootSource and decl.init == nil and
+              (isResultInfer or (r.declBlock.getOrDefault(rootActive, -1) == blockId and not rootTouchedBefore))
+            if canRetype:
+              r.env[rootActive] = newRootT
+              decl.declType = newRootT
+              rewriteExpr(s.lhs, r)
+              r.touched.incl(rootSource)
+              outSeq.add s
+              return
+            if r.declBlock.getOrDefault(rootActive, -1) != blockId:
+              raiseAssert("address-space reassignment of '" & rootSource & "' inside a nested block is unsupported; assign in the declaration block")
+            if rootActive in r.addressTaken:
+              raiseAssert("address-space reassignment of address-taken local '" & rootSource & "' is unsupported")
+            for st in steps:
+              if st.kind == asArrayElem:
+                raiseAssert("address-space reassignment of an array element in '" & rootSource & "' is unsupported; an array holds one element address space")
+            let fresh = r.binder.claimTempName(rootSource)
+            let newVar = varD(fresh, newRootT, nil, decl.addressSpace)
+            outSeq.add newVar
+            emitAggregateCopies(outSeq, sym(rootActive, curRootT), sym(fresh, newRootT), curRootT, newRootT, steps, 0)
+            let lhsRoot = exprRootSym(s.lhs)
+            lhsRoot.name = fresh
+            lhsRoot.typ = newRootT
+            r.env[fresh] = newRootT
+            r.vars[fresh] = newVar
+            r.declBlock[fresh] = blockId
+            r.renames[rootSource] = fresh
+            r.touched.incl(rootSource)
+            outSeq.add s
+            return
     outSeq.add s
     return
   let origName = s.lhs.name
@@ -330,8 +555,9 @@ proc rewriteAsgn(s: CirStmt, r: var BodyRewrite, blockId: int, outSeq: var seq[C
       outSeq.add s
       return
     let decl = r.vars[active]
+    let isResultInfer = origName == "result" and r.inferRet
     let canRetype = active == origName and decl.init == nil and
-      r.declBlock.getOrDefault(active, -1) == blockId and origName notin r.touched
+      (isResultInfer or (r.declBlock.getOrDefault(active, -1) == blockId and origName notin r.touched))
     if canRetype:
       r.env[active] = rhsT
       decl.declType = rhsT
@@ -340,6 +566,10 @@ proc rewriteAsgn(s: CirStmt, r: var BodyRewrite, blockId: int, outSeq: var seq[C
       r.touched.incl(origName)
       outSeq.add s
       return
+    if r.declBlock.getOrDefault(active, -1) != blockId:
+      raiseAssert("address-space reassignment of '" & origName & "' inside a nested block is unsupported; assign in the declaration block")
+    if active in r.addressTaken:
+      raiseAssert("address-space reassignment of address-taken local '" & origName & "' is unsupported")
     let fresh = r.binder.claimTempName(origName)
     let newVar = varD(fresh, rhsT, s.rhs, decl.addressSpace)
     r.env[fresh] = rhsT
@@ -367,6 +597,8 @@ proc rewriteStmtsList(body: var seq[CirStmt], r: var BodyRewrite, blockId: int) 
       elif s.name == "result":
         s.declType = r.fn.ret
         r.touched.incl(s.name)
+      else:
+        s.declType = r.respace(s.declType)
       r.env[s.name] = s.declType
       r.vars[s.name] = s
       r.declBlock[s.name] = blockId
@@ -388,7 +620,10 @@ proc rewriteStmtsList(body: var seq[CirStmt], r: var BodyRewrite, blockId: int) 
     of sRet:
       rewriteExpr(s.retVal, r)
       let rt = if s.retVal != nil: s.retVal.getExprType() else: nil
-      if r.clone and (s.retVal != nil or r.fn.ret.kind != ctVoid) and not sameType(rt, r.fn.ret):
+      if r.inferRet:
+        if rt != nil:
+          r.observedReturns.add rt
+      elif r.clone and (s.retVal != nil or r.fn.ret.kind != ctVoid) and not sameType(rt, r.fn.ret):
         raiseAssert("clone '" & r.fn.name & "' from '" & r.sourceName & "' returns " & typeKey(rt, true, true) & " expected " & typeKey(r.fn.ret, true, true))
       outSeq.add s
     of sDiscard:
@@ -410,11 +645,12 @@ proc rewriteStmtsList(body: var seq[CirStmt], r: var BodyRewrite, blockId: int) 
   body = outSeq
   r.renames = outerRenames
 
-proc rewriteStmts(body: var seq[CirStmt], fn: CirProc, binds: seq[LeafBind], ctx: InstantiateCtx, sourceName: string, isClone: bool) =
-  var r = BodyRewrite(binds: binds, ctx: ctx, fn: fn, sourceName: sourceName, clone: isClone, binder: tempBinderFor(fn))
+proc rewriteStmts(body: var seq[CirStmt], fn: CirProc, binds: seq[LeafBind], ctx: InstantiateCtx, sourceName: string, isClone: bool, inferRet: bool): seq[CirType] =
+  var r = BodyRewrite(binds: binds, ctx: ctx, fn: fn, sourceName: sourceName, clone: isClone, inferRet: inferRet, binder: tempBinderFor(fn), nextBlock: 1)
   for p in fn.params:
     r.env[p.name] = p.typ
   rewriteStmtsList(body, r, 1)
+  r.observedReturns
 
 proc instantiateAddressSpaceGenericsPass(m: CirModule) =
   ## Specializes module callees whose pointer leaves bind another address space. Emits originals in input order, clones after their origin.
@@ -425,7 +661,7 @@ proc instantiateAddressSpaceGenericsPass(m: CirModule) =
     ctx.templates[fn.name] = cloneStmts(fn.body)
   for fn in originals:
     var body = cloneStmts(fn.body)
-    rewriteStmts(body, fn, @[], ctx, fn.name, false)
+    discard rewriteStmts(body, fn, @[], ctx, fn.name, false, false)
     fn.body = body
   var placed: seq[CirProc]
   # Each clone is emitted directly after its origin. Input order is preserved.
