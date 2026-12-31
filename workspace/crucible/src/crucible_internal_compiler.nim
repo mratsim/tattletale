@@ -15,7 +15,6 @@ import
   ./codegen/passes/passes_normalizations,
   ./codegen/passes/passes_lowering,
   ./codegen/passes/passes_lowering_msl,
-  ./codegen/passes/passes_lowering_cuda,
   ./codegen/passes/passes_lowering_glsl,
   ./codegen/passes/passes_lowering_opencl,
   ./codegen/passes/passes_lowering_wgsl,
@@ -24,12 +23,12 @@ import
   ./builtins/builtins_pragmas,
   ./builtins/builtins_functions
 
-export gpu_compiler, ast_datatypes,
+export gpu_compiler,
        nim_to_crucible, nim_type_resolvers,
        pass_datatypes,
        passes_validations, passes_normalizations,
        passes_lowering,
-       passes_lowering_msl, passes_lowering_cuda, passes_lowering_glsl,
+       passes_lowering_msl, passes_lowering_glsl,
        passes_lowering_opencl, passes_lowering_wgsl,
        passes_lowering_hlsl,
        builtins_pragmas, builtins_functions
