@@ -11,11 +11,11 @@ import std/macros
 import workspace/crucible
 import workspace/crucible/src/crucible_internal_compiler
 
-proc addrOfPointerTypes(p: ptr UncheckedArray[uint32], outp: ptr UncheckedArray[uint32]) {.global.} =
+proc readTmpValue(p: ptr UncheckedArray[uint32]): uint32 {.device.} =
   var tmp = p
   let pp = addr tmp
   let raw = cast[ptr uint32](tmp)
-  outp[0] = raw[] + pp[][0]
+  result = raw[] + pp[][0]
 
 macro checkAddrOfPointerTypes(fn: typed): untyped =
   let impl = if fn.kind == nnkProcDef: fn else: fn.getImpl()
@@ -25,12 +25,14 @@ macro checkAddrOfPointerTypes(fn: typed): untyped =
   var reg = PassRegistry()
   reg.registerGpuPasses(cgCuda)
   reg.runPasses(m)
-  var checked = 0
+  var checkedSpaces: seq[AddressSpace] = @[]
   for procDef in m.procs:
-    var paramSpace = caDevice
-    if procDef.params.len > 0 and procDef.params[0].typ != nil and
-        procDef.params[0].typ.kind == ctAptr:
-      paramSpace = procDef.params[0].typ.addressSpace
+    if procDef.params.len == 0 or procDef.params[0].typ == nil or
+        procDef.params[0].typ.kind != ctAptr:
+      continue
+    let paramSpace = procDef.params[0].typ.addressSpace
+    var sawPp = false
+    var sawRaw = false
     for s in procDef.body:
       if s.kind != sVar:
         continue
@@ -40,22 +42,31 @@ macro checkAddrOfPointerTypes(fn: typed): untyped =
         doAssert s.declType.addressSpace == caThread
         doAssert s.declType.pElem != nil and s.declType.pElem.kind == ctAptr
         doAssert s.declType.pElem.addressSpace == paramSpace
-        checked.inc
+        sawPp = true
       of "raw":
         doAssert s.declType != nil and s.declType.kind == ctPtr
         doAssert s.declType.addressSpace == paramSpace
         doAssert s.declType.pElem != nil and s.declType.pElem.kind == ctUint
+        sawRaw = true
       else: discard
-  doAssert checked >= 1, "no proc carried the addr-of pointer local"
+    if sawPp or sawRaw:
+      doAssert sawPp and sawRaw, "proc carries only one of the addr-of pointer locals"
+      checkedSpaces.add paramSpace
+  doAssert caDevice in checkedSpaces, "no device-space addr-of pointer local instance checked"
+  doAssert caThreadgroup in checkedSpaces, "no threadgroup-space addr-of pointer local instance checked"
   result = newStmtList()
 
-checkAddrOfPointerTypes(addrOfPointerTypes)
+proc addrOfPointerTypes(outp, inp: ptr UncheckedArray[uint32]) {.global.} =
+  var scratch {.smem.}: array[4, uint32]
+  let t = thread_position_in_threadgroup.x
+  if t < 4:
+    scratch[t] = inp[t] + 10'u32
+  threadgroup_barrier()
+  if t == 0:
+    outp[0] = readTmpValue(inp)
+    outp[1] = readTmpValue(cast[ptr UncheckedArray[uint32]](addr scratch[0]))
 
-proc readTmpValue(p: ptr UncheckedArray[uint32]): uint32 {.device.} =
-  var tmp = p
-  let pp = addr tmp
-  let raw = cast[ptr uint32](tmp)
-  result = raw[] + pp[][0]
+checkAddrOfPointerTypes(addrOfPointerTypes)
 
 const tmpKernel = cuda:
   proc kern(outp, inp: ptr UncheckedArray[uint32]) {.global.} =
