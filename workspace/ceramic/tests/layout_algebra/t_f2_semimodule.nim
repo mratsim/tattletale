@@ -1,6 +1,6 @@
 ## F2 swizzle stride scalar and layout evaluation
 ##
-## Test that F2 arithmetic, f2_mul, crd2idx origin, compose, slice, and tensor view access agree on F2 layouts.
+## Test that F2 arithmetic, f2_mul, crd2idx range/mixed strides, compose, slice, and tensor view access agree on F2 layouts.
 ##
 ## Run:
 ##   nim c -r --hints:off --warnings:off workspace/ceramic/tests/layout_algebra/t_f2_semimodule.nim
@@ -69,6 +69,29 @@ proc secHSliceRange() =
   doAssert toInt(crd2idx(layout, (start ..< start + 3, 1))) == (2 xor 9)
   doAssert toInt(crd2idx(plain, (start ..< start + 3, 1))) == (2 + 8)
 
+proc secMixedStrides() =
+  let mixed = make_layout((8, 8), (F2[1](), 0))
+  doAssert crd2idx(mixed, (Int[1](), Int[1]())) === F2[1]()
+  let row = 1
+  let col = 1
+  doAssert crd2idx(mixed, (row, col)) == 1
+  let idx = 9
+  doAssert crd2idx(mixed, Int[9]()) === F2[1]()
+  doAssert toInt(crd2idx(mixed, idx)) == 1
+  let mixedRev = make_layout((8, 8), (0, F2[1]()))
+  doAssert crd2idx(mixedRev, (Int[1](), Int[1]())) === F2[1]()
+  doAssert crd2idx(mixedRev, (row, col)) == 1
+  doAssert crd2idx(mixedRev, Int[9]()) === F2[1]()
+  doAssert toInt(crd2idx(mixedRev, idx)) == 1
+  template rejects(expr: untyped) =
+    when compiles(expr):
+      {.error: "nonzero mixed F2 stride must not compile".}
+  rejects(crd2idx(make_layout((8, 8), (F2[1](), 1)), (Int[1](), Int[1]())))
+  rejects(crd2idx(make_layout((8, 8), (1, F2[1]())), (Int[1](), Int[1]())))
+  rejects(crd2idx(make_layout((8, 8), (F2[1](), 1)), 1))
+  rejects(crd2idx(make_layout((8, 8), (1, F2[1]())), 1))
+  rejects(crd2idx(make_layout((8, 8), (F2[1](), 1)), (Int[1](), Int[1]()), 0))
+
 proc secTensorView() =
   var buf: array[64, int32]
   for i in 0 ..< buf.len:
@@ -110,5 +133,6 @@ secRuntimeLowering()
 secCrd2idx()
 secOriginCrd2idx()
 secHSliceRange()
+secMixedStrides()
 secTensorView()
 secComposeAndSlice()

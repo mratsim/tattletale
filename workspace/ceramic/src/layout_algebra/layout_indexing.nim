@@ -72,6 +72,20 @@ macro crd2idxImpl*(coord, shape, stride: typed, origin: typed = nil): untyped =
   ##       remaining = remaining div sh
   ##     result += remaining * st_last
 
+  var hasF2 = false
+  var mixedPlain = false
+  for stEv in stride.tupleStream():
+    if stEv.kind == kLeaf:
+      if isF2Ty(stEv.leafTy):
+        hasF2 = true
+      else:
+        let leafVal = stEv.leaf.getStaticInt()
+        let tyVal = if stEv.leafTy != nil: stEv.leafTy.getStaticInt() else: DynamicSentinel
+        if leafVal != 0 and tyVal != 0:
+          mixedPlain = true
+  if hasF2 and mixedPlain:
+    error "crd2idx: F2 stride cannot mix with a nonzero integer stride", stride
+
   var coordStream = TupleStream()
   if coord.isTupleTy():
     coordStream = coord.tupleStream()
@@ -85,7 +99,6 @@ macro crd2idxImpl*(coord, shape, stride: typed, origin: typed = nil): untyped =
   var decomposeStatic = false
   var sumPlain = false
   var pendingPlain = false
-  var pendingIsF2 = false
   if origin != nil:
     sum = origin
     sumPlain = true
@@ -107,7 +120,7 @@ macro crd2idxImpl*(coord, shape, stride: typed, origin: typed = nil): untyped =
           error "crd2idx: `shape` and `stride` have different structures", stride
 
         if pending != nil: # pending is nil before the subtree's first leaf
-          if pendingIsF2:
+          if hasF2:
             sum = xorTerm(sum, pending, sumPlain, pendingPlain)
           else:
             sum = if sum == nil: pending else: sum + pending
@@ -115,11 +128,12 @@ macro crd2idxImpl*(coord, shape, stride: typed, origin: typed = nil): untyped =
         let strideLeaf = strideEvent.leaf
         let oldRemaining = remaining
         if isF2Ty(strideEvent.leafTy):
-          pendingIsF2 = true
           (pending, pendingPlain) = emitProduct(oldRemaining mod shapeLeaf, strideLeaf, strideEvent.leafTy, decomposeStatic)
           pendingFinal = emitProduct(oldRemaining, strideLeaf, strideEvent.leafTy, decomposeStatic)[0]
+        elif hasF2:
+          pending = nil
+          pendingFinal = nil
         else:
-          pendingIsF2 = false
           pending = oldRemaining mod shapeLeaf * strideLeaf
           pendingFinal = oldRemaining * strideLeaf
         remaining = oldRemaining div shapeLeaf
@@ -127,7 +141,7 @@ macro crd2idxImpl*(coord, shape, stride: typed, origin: typed = nil): untyped =
         if shapeEvent.depth == openDepth:
           # the excess stays on the last leaf, it keeps the full quotient
           if pending != nil:
-            if pendingIsF2:
+            if hasF2:
               sum = xorTerm(sum, pendingFinal, sumPlain, pendingPlain)
             else:
               sum = if sum == nil: pendingFinal
@@ -177,7 +191,7 @@ macro crd2idxImpl*(coord, shape, stride: typed, origin: typed = nil): untyped =
         let staticCoord = isX or coordStatic(leaf, coordEvent.leafTy)
         let (prod, plain) = emitProduct(leaf, strideEvent.leaf, strideEvent.leafTy, staticCoord)
         sum = xorTerm(sum, prod, sumPlain, plain)
-      else:
+      elif not hasF2:
         let prod = coordEvent.leaf * strideEvent.leaf
         sum = if sum == nil: prod else: sum + prod
   if sum == nil:
