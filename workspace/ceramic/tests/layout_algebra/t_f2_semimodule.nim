@@ -1,6 +1,6 @@
 ## F2 swizzle stride scalar and layout evaluation
 ##
-## Test that static F2 arithmetic, f2_mul lowering, crd2idx, compose, and slice agree on F2-strided layouts.
+## Test that F2 arithmetic, f2_mul, crd2idx origin, compose, slice, and tensor view access agree on F2 layouts.
 ##
 ## Run:
 ##   nim c -r --hints:off --warnings:off workspace/ceramic/tests/layout_algebra/t_f2_semimodule.nim
@@ -8,6 +8,8 @@
 
 import workspace/ceramic/src/int_tuples
 import workspace/ceramic/src/layout_algebra
+import workspace/ceramic/src/tensors/tensor_datatypes
+import workspace/ceramic/src/tensors/tensor_selectors
 
 proc secStaticArithmetic() =
   doAssert F2[0b1010]() + F2[0b1100]() === F2[0b0110]()
@@ -48,6 +50,35 @@ proc secCrd2idx() =
   let col3 = 3
   doAssert crd2idx(layout, (row2, col3)) == 25
 
+proc secOriginCrd2idx() =
+  let layout = make_layout((8, 8), (F2[1](), F2[9]()))
+  let origin = 1
+  doAssert crd2idx(layout, (Int[1](), Int[1]()), origin) == 9
+  doAssert typeof(crd2idx(layout, (Int[1](), Int[1]()), origin)) is int
+  let plain = make_layout((8, 8), (1, 8))
+  let plainOrigin = 10
+  doAssert crd2idx(plain, (2, 3), plainOrigin) == 36
+  doAssert toInt(crd2idx(plain, (2, 3), 10)) == 36
+
+proc secTensorView() =
+  var buf: array[64, int32]
+  for i in 0 ..< buf.len:
+    buf[i] = i.int32
+  let tv = make_view(buf[0].addr, make_layout((8, 8), (F2[1](), F2[9]())))
+  let col = 1
+  let sub = tv(_, col)
+  doAssert sub.offset == 9, "slice origin XORs the fixed column"
+  doAssert sub[1] == 8, "sub[1] XORs the origin with row 1"
+  doAssert sub[3] == 10, "sub[3] XORs the origin with row 3"
+  doAssert tv[1, 1] == 8, "static F2 coordinates normalize through toInt"
+  tv[1, 1] = 42
+  doAssert tv[1, 1] == 42 and buf[8] == 42, "F2 view write uses the XOR origin"
+  let nf = make_view(buf[0].addr, make_layout((8, 8), (1, 8)))
+  doAssert nf[2, 3] == 26, "non-F2 access adds the offset"
+  let nfsub = nf(2, _)
+  doAssert nfsub.offset == 2, "non-F2 slice origin adds"
+  doAssert nfsub[3] == 26, "non-F2 subview access adds"
+
 proc secComposeAndSlice() =
   let layout = make_layout((8, 8), (F2[1](), F2[9]()))
   let pattern = make_layout((8, 2), (1, 16))
@@ -63,4 +94,6 @@ proc secComposeAndSlice() =
 secStaticArithmetic()
 secRuntimeLowering()
 secCrd2idx()
+secOriginCrd2idx()
+secTensorView()
 secComposeAndSlice()

@@ -51,11 +51,12 @@ proc xorTerm(sum: NimNode, term: NimNode, sumPlain: var bool, termPlain: bool): 
     return nnkInfix.newTree(ident(XorOp), a, b)
   sum + term
 
-macro crd2idxImpl*(coord, shape, stride: typed): untyped =
+macro crd2idxImpl*(coord, shape, stride: typed, origin: typed = nil): untyped =
   ## One pass over the coord, shape, and stride streams
   ##
   ## Args:
   ## - coord, shape, stride: whole trees
+  ## - origin: optional int term with the view's element origin
   ## - c, sh, st: a leaf from (coord, shape, stride)
   ##
   ## Returns:
@@ -85,6 +86,9 @@ macro crd2idxImpl*(coord, shape, stride: typed): untyped =
   var sumPlain = false
   var pendingPlain = false
   var pendingIsF2 = false
+  if origin != nil:
+    sum = origin
+    sumPlain = true
   if not coord.isTupleTy():
     # A scalar coord decomposes over the whole layout, the root opens
     # and closes on the shape, the coord stream holds no leaves.
@@ -204,6 +208,16 @@ macro crd2idx*(layout: Layout, coord: IntOrIntTuple): auto =
   template crd2idxDelegate(c2, sh2, st2) =
     crd2idxImpl(c2, sh2, st2)
   result.add getAst(crd2idxDelegate(coord, sh, st))
+
+macro crd2idx*(layout: Layout, coord: IntOrIntTuple, origin: int): auto =
+  ## Returns the layout offset for `coord` combined with `origin`.
+  ## `origin` is an `int`, combined with XOR for F2-strided layouts
+  ## and ordinary addition for integer-strided layouts.
+  result = newStmtList()
+  let (sh, st) = result.destructureLayout(layout)
+  template crd2idxOriginDelegate(c2, sh2, st2, o2) =
+    crd2idxImpl(c2, sh2, st2, o2)
+  result.add getAst(crd2idxOriginDelegate(coord, sh, st, origin))
 
 template idx2crd*(layout: Layout, idx: int or Int): untyped =
   idx2crd_gpu(layout, idx)
