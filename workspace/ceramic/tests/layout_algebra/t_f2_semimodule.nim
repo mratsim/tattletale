@@ -60,6 +60,15 @@ proc secOriginCrd2idx() =
   doAssert crd2idx(plain, (2, 3), plainOrigin) == 36
   doAssert toInt(crd2idx(plain, (2, 3), 10)) == 36
 
+proc secHSliceRange() =
+  let layout = make_layout((8, 8), (F2[1](), F2[9]()))
+  let plain = make_layout((8, 8), (1, 8))
+  doAssert toInt(crd2idx(layout, (1 ..< 4, 1))) == 8
+  doAssert toInt(crd2idx(plain, (1 ..< 4, 1))) == 9
+  let start = 2
+  doAssert toInt(crd2idx(layout, (start ..< start + 3, 1))) == (2 xor 9)
+  doAssert toInt(crd2idx(plain, (start ..< start + 3, 1))) == (2 + 8)
+
 proc secTensorView() =
   var buf: array[64, int32]
   for i in 0 ..< buf.len:
@@ -73,6 +82,11 @@ proc secTensorView() =
   doAssert tv[1, 1] == 8, "static F2 coordinates normalize through toInt"
   tv[1, 1] = 42
   doAssert tv[1, 1] == 42 and buf[8] == 42, "F2 view write uses the XOR origin"
+  let s1 = tv(2 ..< 5, _)
+  doAssert s1.offset == 2, "range slice origin"
+  let s2 = s1(_, col)
+  doAssert s2.offset == 11, "nested slice origin XORs"
+  doAssert s2[1] == 10, "nested access XORs the origin"
   let nf = make_view(buf[0].addr, make_layout((8, 8), (1, 8)))
   doAssert nf[2, 3] == 26, "non-F2 access adds the offset"
   let nfsub = nf(2, _)
@@ -95,5 +109,6 @@ secStaticArithmetic()
 secRuntimeLowering()
 secCrd2idx()
 secOriginCrd2idx()
+secHSliceRange()
 secTensorView()
 secComposeAndSlice()

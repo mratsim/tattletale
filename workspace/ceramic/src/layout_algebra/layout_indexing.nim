@@ -167,9 +167,15 @@ macro crd2idxImpl*(coord, shape, stride: typed, origin: typed = nil): untyped =
       error "crd2idx: `coord` and `shape` have different structures", shape
     if coordEvent.kind == kLeaf:
       if isF2Ty(strideEvent.leafTy):
+        let isRange = coordEvent.leafTy != nil and
+          coordEvent.leafTy.kind == nnkBracketExpr and
+          coordEvent.leafTy[0].kind == nnkSym and
+          coordEvent.leafTy[0].strVal == "HSlice"
+        let leaf = if isRange: nnkDotExpr.newTree(coordEvent.leaf, ident"a")
+                   else: coordEvent.leaf
         let isX = coordEvent.leafTy != nil and coordEvent.leafTy.hasType"X"
-        let staticCoord = isX or coordStatic(coordEvent.leaf, coordEvent.leafTy)
-        let (prod, plain) = emitProduct(coordEvent.leaf, strideEvent.leaf, strideEvent.leafTy, staticCoord)
+        let staticCoord = isX or coordStatic(leaf, coordEvent.leafTy)
+        let (prod, plain) = emitProduct(leaf, strideEvent.leaf, strideEvent.leafTy, staticCoord)
         sum = xorTerm(sum, prod, sumPlain, plain)
       else:
         let prod = coordEvent.leaf * strideEvent.leaf
