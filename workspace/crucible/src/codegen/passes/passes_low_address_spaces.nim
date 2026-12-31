@@ -225,6 +225,19 @@ proc rewriteStmtsList(body: var seq[CirStmt], r: var BodyRewrite, blockId: int)
 
 proc rewriteStmts(body: var seq[CirStmt], fn: CirProc, binds: seq[LeafBind], ctx: InstantiateCtx, sourceName: string, isClone: bool, inferRet: bool): seq[CirType]
 
+proc physicalParamType(body: seq[CirStmt], p: CirParam): CirType =
+  # lowerByrefParams renames an OpenCL passByRef struct formal to a pointer symbol in the body while CirParam.typ contains the value struct.
+  # Seed the rewrite environment with the body symbol type.
+  if not p.passByRef:
+    return p.typ
+  var physical: CirType = nil
+  body.walkStmts(nil, proc(e: CirExpr) =
+    if physical.isNil() and e.kind == eSym and e.name == p.name and
+        e.typ != nil and e.typ.kind in {ctPtr, ctAptr}:
+      physical = e.typ
+  )
+  result = if physical.isNil(): p.typ else: physical
+
 proc addressTakenTarget(r: var BodyRewrite, operand: CirExpr): string =
   ## Returns the active name of the local whose storage slot `operand` addresses.
   ## A pointer base reaches its pointee, not the local's slot.
@@ -683,7 +696,7 @@ proc rewriteStmtsList(body: var seq[CirStmt], r: var BodyRewrite, blockId: int) 
 proc rewriteStmts(body: var seq[CirStmt], fn: CirProc, binds: seq[LeafBind], ctx: InstantiateCtx, sourceName: string, isClone: bool, inferRet: bool): seq[CirType] =
   var r = BodyRewrite(binds: binds, ctx: ctx, fn: fn, sourceName: sourceName, clone: isClone, inferRet: inferRet, binder: tempBinderFor(fn), nextBlock: 1)
   for p in fn.params:
-    r.env[p.name] = p.typ
+    r.env[p.name] = physicalParamType(body, p)
   rewriteStmtsList(body, r, 1)
   r.observedReturns
 
