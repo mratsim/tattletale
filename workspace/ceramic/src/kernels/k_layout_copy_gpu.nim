@@ -27,6 +27,7 @@ import workspace/ceramic/src/int_tuples
 import workspace/ceramic/src/int_tuples/int_tuples_unsanctioned_helpers
 import workspace/macroutils
 import workspace/ceramic/src/layout_algebra
+import workspace/ceramic/src/layout_algebra/layouts_unsanctioned_helpers
 import workspace/ceramic/src/tensors
 import workspace/ceramic/src/hardware/h_copy_registry
 import workspace/ceramic/src/hardware/h_copy_properties
@@ -34,6 +35,31 @@ import workspace/ceramic/src/hardware/h_copy_dispatch
 import workspace/crucible
 
 {.experimental: "callOperator".}
+
+proc strideTreeHasF2(ty: NimNode): bool {.compileTime.} =
+  if ty == nil:
+    return false
+  if ty.kind == nnkSym:
+    let ti = ty.getTypeInst()
+    if ti.kind != nnkSym:
+      return strideTreeHasF2(ti)
+    return false
+  if ty.isTupleTy():
+    for child in ty:
+      if child.kind == nnkIdentDefs:
+        if child.len >= 2 and strideTreeHasF2(child[^2]):
+          return true
+      elif strideTreeHasF2(child):
+        return true
+    return false
+  isF2Ty(ty)
+
+macro layoutStridesHaveF2(layoutTy: typedesc): untyped =
+  var lt = layoutTy.getTypeInst()
+  if lt.kind == nnkBracketExpr and lt[0].kind == nnkSym and lt[0].strVal == "typeDesc":
+    lt = lt[1]
+  let (_, st) = layoutTypeArgs(lt)
+  result = newLit(strideTreeHasF2(st))
 
 macro guardWriteDisjointness(shD, stD, shS, stS: typed) =
   ## Static error on an ambiguous multi-write:
@@ -112,10 +138,14 @@ func copyFrom*[T, LD, LS](
     wV = when typeof(C.shape) is tuple: toInt(C.shape[0]) else: toInt(C.shape)
     vecCap = min(wV and -wV, 128 div elemBits)
   let spansCover = size(R) === size(src)
-  if spansCover and s0 === 1:
-    copyChunks(C, 1, dst.getOriginPtr(), src.getOriginPtr(), 0, 0, wV, wV, vecCap, elemBits)
-  else:
+  when layoutStridesHaveF2(LD) or layoutStridesHaveF2(LS):
+    # TODO: vectorize F2-strided copies once a safe invariant-granule proof exists.
     copyElementwise(dst, src)
+  else:
+    if spansCover and s0 === 1:
+      copyChunks(C, 1, dst.getOriginPtr(), src.getOriginPtr(), 0, 0, wV, wV, vecCap, elemBits)
+    else:
+      copyElementwise(dst, src)
 
 
 func copyFromIfAsync*[T, LDA, LDB, LP](
