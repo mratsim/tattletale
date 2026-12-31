@@ -38,11 +38,13 @@ type
     ## - `templates` contains pristine pre-rewrite bodies
     ## - `clonesByKey` maps callee and arg types to clones
     ## - `clonesByName` checks collisions and `clonesByOrigin` groups clones for placement
+    ## - `inProgress` names clones whose first body rewrite is inferring the return type
     types: seq[CirType]
     procsByName: Table[string, CirProc]
     templates: Table[string, seq[CirStmt]]
     clonesByKey, clonesByName: Table[string, CirProc]
     clonesByOrigin: Table[string, seq[CirProc]]
+    inProgress: HashSet[string]
   BodyRewrite = object
     env: Table[string, CirType]
     vars: Table[string, CirStmt]
@@ -59,6 +61,7 @@ type
     clone: bool
     inferRet: bool
     observedReturns: seq[CirType]
+    provisionalVars: HashSet[string]
 
 func typeKey(t: CirType, withSpaces, withNames: bool): string =
   ## Serializes types. Struct fields always appear, spaces appear under `withSpaces`, and struct names appear under `withNames`.
@@ -357,6 +360,20 @@ proc cloneParams(calleeProc: CirProc, args: seq[CirExpr], skipped: seq[bool]): s
       tp = args[i].getExprType()
     result.add CirParam(name: p.name, typ: tp, varParam: p.varParam, passByRef: p.passByRef)
 
+proc isProvisional(e: CirExpr, r: BodyRewrite): bool =
+  ## Returns true when `e` is a call to an in-progress clone, a local bound by one, or a cast of either.
+  if e.isNil():
+    return false
+  case e.kind
+  of eCall:
+    e.callee != nil and e.callee.kind == eSym and e.callee.name in r.ctx.inProgress
+  of eSym:
+    e.name in r.provisionalVars
+  of eCast, eConv:
+    isProvisional(e.castOperand, r)
+  else:
+    false
+
 proc finalizeCloneReturn(target, calleeProc: CirProc, observed: seq[CirType]): CirType =
   let formalShape = typeKey(calleeProc.ret, false, false)
   var unique: seq[CirType] = @[]
@@ -419,9 +436,11 @@ proc rewriteCall(callee: CirExpr, args: seq[CirExpr], ctx: InstantiateCtx, valid
     ctx.clonesByKey[key] = target
     ctx.clonesByName[name] = target
     ctx.clonesByOrigin.mgetOrPut(calleeProc.name, @[]).add target
+    ctx.inProgress.incl(name)
     var body = cloneStmts(ctx.templates[calleeProc.name])
     target.body = body
     let observed = rewriteStmts(body, target, binds, ctx, calleeProc.name, true, true)
+    ctx.inProgress.excl(name)
     let finalRet = finalizeCloneReturn(target, calleeProc, observed)
     target.ret = finalRet
     if not sameType(finalRet, calleeProc.ret):
@@ -546,6 +565,14 @@ proc rewriteAsgn(s: CirStmt, r: var BodyRewrite, blockId: int, outSeq: var seq[C
   let rhsT = s.rhs.getExprType()
   let active = r.renames.getOrDefault(origName, origName)
   let curT = if r.env.hasKey(active): r.env[active] else: nil
+  if r.inferRet and isProvisional(s.rhs, r) and r.vars.hasKey(active):
+    if origName != "result":
+      r.provisionalVars.incl(active)
+    rewriteExpr(s.lhs, r)
+    r.touched.incl(origName)
+    outSeq.add s
+    return
+  r.provisionalVars.excl(active)
   if rhsT != nil and curT != nil and r.vars.hasKey(active) and
       typeKey(rhsT, false, false) == typeKey(curT, false, false):
     if sameType(rhsT, curT):
@@ -593,6 +620,8 @@ proc rewriteStmtsList(body: var seq[CirStmt], r: var BodyRewrite, blockId: int) 
       rewriteExpr(s.init, r)
       if s.init != nil:
         s.declType = reconcileStored(r, s.declType, s.init.getExprType())
+        if r.inferRet and isProvisional(s.init, r):
+          r.provisionalVars.incl(s.name)
         r.touched.incl(s.name)
       elif s.name == "result":
         s.declType = r.fn.ret
@@ -621,7 +650,7 @@ proc rewriteStmtsList(body: var seq[CirStmt], r: var BodyRewrite, blockId: int) 
       rewriteExpr(s.retVal, r)
       let rt = if s.retVal != nil: s.retVal.getExprType() else: nil
       if r.inferRet:
-        if rt != nil:
+        if rt != nil and not isProvisional(s.retVal, r):
           r.observedReturns.add rt
       elif r.clone and (s.retVal != nil or r.fn.ret.kind != ctVoid) and not sameType(rt, r.fn.ret):
         raiseAssert("clone '" & r.fn.name & "' from '" & r.sourceName & "' returns " & typeKey(rt, true, true) & " expected " & typeKey(r.fn.ret, true, true))
