@@ -28,11 +28,35 @@ export layout_indexing_slicedice
 #  crd2idx, coordinate to logical offset
 # ═══════════════════════════════════════════════════════════════
 
-macro crd2idxImpl*(coord, shape, stride: typed): untyped =
+proc coordStatic(leaf, leafTy: NimNode): bool {.compileTime.} =
+  leaf.getStaticInt() != DynamicSentinel or
+    (leafTy != nil and leafTy.getStaticInt() != DynamicSentinel)
+
+proc emitProduct(coord, strideLeaf, strideTy: NimNode, isStatic: bool): tuple[node: NimNode, plain: bool] {.compileTime.} =
+  ## Static coordinates stay in the F2 scalar path, runtime coordinates lower to `int`.
+  if isStatic:
+    return (coord * strideLeaf, false)
+  (bindSym"f2_mul".newCall(coord, newLit(strideTy.getF2StaticInt())), true)
+
+const XorOp = "xor"
+
+proc xorTerm(sum: NimNode, term: NimNode, sumPlain: var bool, termPlain: bool): NimNode {.compileTime.} =
+  if sum == nil:
+    sumPlain = termPlain
+    return term
+  if sumPlain or termPlain:
+    let a = if sumPlain: sum else: ident"toInt".newCall(sum)
+    let b = if termPlain: term else: ident"toInt".newCall(term)
+    sumPlain = true
+    return nnkInfix.newTree(ident(XorOp), a, b)
+  sum + term
+
+macro crd2idxImpl*(coord, shape, stride: typed, origin: typed = nil): untyped =
   ## One pass over the coord, shape, and stride streams
   ##
   ## Args:
   ## - coord, shape, stride: whole trees
+  ## - origin: optional int term with the view's element origin
   ## - c, sh, st: a leaf from (coord, shape, stride)
   ##
   ## Returns:
@@ -48,6 +72,20 @@ macro crd2idxImpl*(coord, shape, stride: typed): untyped =
   ##       remaining = remaining div sh
   ##     result += remaining * st_last
 
+  var hasF2 = false
+  var mixedPlain = false
+  for stEv in stride.tupleStream():
+    if stEv.kind == kLeaf:
+      if isF2Ty(stEv.leafTy):
+        hasF2 = true
+      else:
+        let leafVal = stEv.leaf.getStaticInt()
+        let tyVal = if stEv.leafTy != nil: stEv.leafTy.getStaticInt() else: DynamicSentinel
+        if leafVal != 0 and tyVal != 0:
+          mixedPlain = true
+  if hasF2 and mixedPlain:
+    error "crd2idx: F2 stride cannot mix with a nonzero integer stride", stride
+
   var coordStream = TupleStream()
   if coord.isTupleTy():
     coordStream = coord.tupleStream()
@@ -58,10 +96,17 @@ macro crd2idxImpl*(coord, shape, stride: typed): untyped =
   var pending, pendingFinal: NimNode # the pending contribution, decompose only
   var decomposing = false
   var openDepth = -1        # the decompose subtree opens at this depth
+  var decomposeStatic = false
+  var sumPlain = false
+  var pendingPlain = false
+  if origin != nil:
+    sum = origin
+    sumPlain = true
   if not coord.isTupleTy():
     # A scalar coord decomposes over the whole layout, the root opens
     # and closes on the shape, the coord stream holds no leaves.
     remaining = coord
+    decomposeStatic = coordStatic(coord, coord.getTypeInst())
     openDepth = shapeStream.next().depth
     discard strideStream.next()
     decomposing = true
@@ -75,19 +120,32 @@ macro crd2idxImpl*(coord, shape, stride: typed): untyped =
           error "crd2idx: `shape` and `stride` have different structures", stride
 
         if pending != nil: # pending is nil before the subtree's first leaf
-          sum = if sum == nil: pending else: sum + pending
+          if hasF2:
+            sum = xorTerm(sum, pending, sumPlain, pendingPlain)
+          else:
+            sum = if sum == nil: pending else: sum + pending
         let shapeLeaf = shapeEvent.leaf
         let strideLeaf = strideEvent.leaf
         let oldRemaining = remaining
-        pending = oldRemaining mod shapeLeaf * strideLeaf
-        pendingFinal = oldRemaining * strideLeaf
+        if isF2Ty(strideEvent.leafTy):
+          (pending, pendingPlain) = emitProduct(oldRemaining mod shapeLeaf, strideLeaf, strideEvent.leafTy, decomposeStatic)
+          pendingFinal = emitProduct(oldRemaining, strideLeaf, strideEvent.leafTy, decomposeStatic)[0]
+        elif hasF2:
+          pending = nil
+          pendingFinal = nil
+        else:
+          pending = oldRemaining mod shapeLeaf * strideLeaf
+          pendingFinal = oldRemaining * strideLeaf
         remaining = oldRemaining div shapeLeaf
       of kClose:
         if shapeEvent.depth == openDepth:
           # the excess stays on the last leaf, it keeps the full quotient
           if pending != nil:
-            sum = if sum == nil: pendingFinal
-                  else: sum + pendingFinal
+            if hasF2:
+              sum = xorTerm(sum, pendingFinal, sumPlain, pendingPlain)
+            else:
+              sum = if sum == nil: pendingFinal
+                    else: sum + pendingFinal
             pending = nil
           decomposing = false
       else:
@@ -115,14 +173,27 @@ macro crd2idxImpl*(coord, shape, stride: typed): untyped =
       # A scalar coord element into a nested dimension, the coord
       # stream holds still until the subtree closes.
       remaining = coordEvent.leaf
+      decomposeStatic = coordStatic(coordEvent.leaf, coordEvent.leafTy)
       openDepth = shapeEvent.depth
       decomposing = true
       continue
     if shapeEvent.kind != coordEvent.kind or strideEvent.kind != coordEvent.kind:
       error "crd2idx: `coord` and `shape` have different structures", shape
     if coordEvent.kind == kLeaf:
-      let prod = coordEvent.leaf * strideEvent.leaf
-      sum = if sum == nil: prod else: sum + prod
+      if isF2Ty(strideEvent.leafTy):
+        let isRange = coordEvent.leafTy != nil and
+          coordEvent.leafTy.kind == nnkBracketExpr and
+          coordEvent.leafTy[0].kind == nnkSym and
+          coordEvent.leafTy[0].strVal == "HSlice"
+        let leaf = if isRange: nnkDotExpr.newTree(coordEvent.leaf, ident"a")
+                   else: coordEvent.leaf
+        let isX = coordEvent.leafTy != nil and coordEvent.leafTy.hasType"X"
+        let staticCoord = isX or coordStatic(leaf, coordEvent.leafTy)
+        let (prod, plain) = emitProduct(leaf, strideEvent.leaf, strideEvent.leafTy, staticCoord)
+        sum = xorTerm(sum, prod, sumPlain, plain)
+      elif not hasF2:
+        let prod = coordEvent.leaf * strideEvent.leaf
+        sum = if sum == nil: prod else: sum + prod
   if sum == nil:
     error "crd2idx: empty shape", shape
   return sum
@@ -157,6 +228,16 @@ macro crd2idx*(layout: Layout, coord: IntOrIntTuple): auto =
   template crd2idxDelegate(c2, sh2, st2) =
     crd2idxImpl(c2, sh2, st2)
   result.add getAst(crd2idxDelegate(coord, sh, st))
+
+macro crd2idx*(layout: Layout, coord: IntOrIntTuple, origin: int): auto =
+  ## Returns the layout offset for `coord` combined with `origin`.
+  ## `origin` is an `int`, combined with XOR for F2-strided layouts
+  ## and ordinary addition for integer-strided layouts.
+  result = newStmtList()
+  let (sh, st) = result.destructureLayout(layout)
+  template crd2idxOriginDelegate(c2, sh2, st2, o2) =
+    crd2idxImpl(c2, sh2, st2, o2)
+  result.add getAst(crd2idxOriginDelegate(coord, sh, st, origin))
 
 template idx2crd*(layout: Layout, idx: int or Int): untyped =
   idx2crd_gpu(layout, idx)

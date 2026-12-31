@@ -306,7 +306,7 @@ macro complement*(layout: Layout, cosizeBound: typed): untyped =
 #
 # Pseudo code
 #
-#   compose(A, B):   # A o B,  (A o B)(c) = A(B(c))
+#   compose(A, B):   # A o B,  (A o B)(c) = A(B(c)) for carry-free strides
 #
 #     # B as a tuple of modes composes mode by mode
 #     # (left-distributivity over concatenation)
@@ -541,6 +541,11 @@ macro compose*[A: Layout, B: Layout or tuple](a: A, tiler: B): untyped =
   ## Returns a layout `R` such that `R(i) = A(B(i))` for all
   ## `i` in `0 ..< cosize(B)`.
   ## The caller is responsible for ensuring divisibility.
+  ##
+  ## Divisibility does not guarantee pointwise identity for mixed
+  ## integer/F2 strides. Stride folding is carry-less as in PyCuTe.
+  ## Integer coordinates can carry. A single power-of-two integer stride
+  ## in `B` is carry-free. Other mixed compositions need caller verification.
   ##
   ##    domain  ──── B ────▶  A's domain  ──── A ────▶  values
   ##    domain  ════════════ R ══════════════▶  values

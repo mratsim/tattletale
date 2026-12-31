@@ -65,9 +65,10 @@ const
   MaxKernelBufferBinds = 31
     ## Metal caps one dispatch at 31 bound buffers
 
-proc `=destroy`(o: var RetainedMetalObject) =
-  if not objc.isNil(objc.ID o):
-    objc.release(objc.ID o)
+when defined(macosx):
+  proc `=destroy`(o: var RetainedMetalObject) =
+    if not objc.isNil(objc.ID o):
+      objc.release(objc.ID o)
 
 when defined(macosx):
 

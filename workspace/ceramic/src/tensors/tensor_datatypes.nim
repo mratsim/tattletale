@@ -21,7 +21,7 @@ type
 
   TensorView*[T; L: Layout] = object
     data*: ptr UncheckedArray[T]
-    offset*: int
+    offset*: int  ## Element origin. F2-strided layouts combine it with XOR, integer layouts combine it with addition.
     layout*: L
 
 type AnyTensor*[T; L: Layout] = TensorView[T, L] or TensorOwned[T, L]
@@ -72,7 +72,7 @@ template make_view*[P: ptr | ptr UncheckedArray, ShT, StT: IntOrIntTuple](
   make_view(data, make_layout(shape, stride))
 
 template slice*(t: AnyTensor, R: Layout, sel: untyped): auto =
-  make_view(addr t.data[0], slice(R, sel), getOffset(t) + crd2idx(R, sel))
+  make_view(addr t.data[0], slice(R, sel), crd2idx(R, sel, t.getOffset()))
 
 # ── Non-owning: make_view(openArray, Layout) — zero-copy ───────────────
 

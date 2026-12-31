@@ -32,7 +32,7 @@ template tensorSubViewImpl(t: AnyTensor, coords: varargs[untyped]): untyped =
   # and we argue that it's easier for compilers, especially shader compilers that might not be as tuned as LLVM,
   # to do constant folding and common subexpression elimination on an integer expression
   # than through temporaries especially if wrapped in block expressions.
-  make_view(addr t.data[0], slice(t.getLayout(), varargs_to_par(coords)), getOffset(t) + crd2idx(t.getLayout(), varargs_to_par(coords)))
+  make_view(addr t.data[0], slice(t.getLayout(), varargs_to_par(coords)), crd2idx(t.getLayout(), varargs_to_par(coords), t.getOffset()))
 
 template `()`*(t: TensorOwned; args: varargs[untyped]): untyped =
   when isSubview(args):
@@ -52,7 +52,7 @@ template `()`*(tv: TensorView; args: varargs[untyped]): untyped =
     # and so can't be assigned to.
     # At the same time, coord MUST be wrapped, or we have scoping and name collision issues.
     {.warning: "Assignment through `()` is discouraged, use `[]=` instead".}
-    tv.data[tv.offset + crd2idx(tv.getLayout(), varargs_to_par(args))]
+    tv.data[crd2idx(tv.getLayout(), varargs_to_par(args), tv.offset)]
 
 # ═════════════════════════════════════════════════════════════════════════
 #  `[]` — element access only (underscore and ranges rejected)
@@ -66,7 +66,7 @@ template `[]`*(t: TensorOwned; args: varargs[untyped]): untyped =
 template `[]`*(tv: TensorView; args: varargs[untyped]): untyped =
   when isSubview(varargs_to_par(args)):
     {.fatal: "_ and ranges not allowed in operator[] — use operator() for sub-Views".}
-  tv.data[tv.offset + crd2idx(tv.getLayout(), varargs_to_par(args))]
+  tv.data[crd2idx(tv.getLayout(), varargs_to_par(args), tv.offset)]
 
 macro `[]=`*(t: TensorOwned; args: varargs[untyped]): untyped =
   var a = args
@@ -86,7 +86,7 @@ macro `[]=`*(tv: TensorView; args: varargs[untyped]): untyped =
     when isSubview(`coord`):
       {.fatal: "_ and ranges not allowed in operator[] — use operator() for sub-Views".}
     else:
-      `tv`.data[`tv`.offset + crd2idx(`tv`.getLayout(), `coord`)] = `val`
+      `tv`.data[crd2idx(`tv`.getLayout(), `coord`, `tv`.offset)] = `val`
 
 # ═════════════════════════════════════════════════════════════════════════
 #  slice — subtensor via underscore dispatch
@@ -122,18 +122,18 @@ macro partitionImpl(tv: typed, zipped: Layout, coord: typed, doInner: static boo
         make_view(addr `tv`.data[0],
           make_layout(concat(`wholeShape`, slice(`slicedShape`, `coord`)),
                       concat(`wholeStride`, slice(`slicedStride`, `coord`))),
-          getOffset(`tv`) + crd2idxImpl(`coord`, `slicedShape`, `slicedStride`))
+          crd2idxImpl(`coord`, `slicedShape`, `slicedStride`, `tv`.getOffset()))
     else:
       # Sliced tile first, rest whole second.
       result.add quote do:
         make_view(addr `tv`.data[0],
           make_layout(concat(slice(`slicedShape`, `coord`), `wholeShape`),
                       concat(slice(`slicedStride`, `coord`), `wholeStride`)),
-          getOffset(`tv`) + crd2idxImpl(`coord`, `slicedShape`, `slicedStride`))
+          crd2idxImpl(`coord`, `slicedShape`, `slicedStride`, `tv`.getOffset()))
   else:
     result.add quote do:
       make_view(addr `tv`.data[0], make_layout(`wholeShape`, `wholeStride`),
-        getOffset(`tv`) + crd2idxImpl(`coord`, `slicedShape`, `slicedStride`))
+        crd2idxImpl(`coord`, `slicedShape`, `slicedStride`, `tv`.getOffset()))
 
 
 template inner_partition*(tv: AnyTensor; tiler: typed; coord: typed): untyped =
@@ -295,11 +295,11 @@ template local_partition*(tv: AnyTensor; tile: Layout; idx: int or Int; proj: ty
 func displace*(t: TensorView, coord: IntOrIntTuple): auto {.inline, noInit.} =
   ## Offset TensorView by `coord` (logical coords).
   ## Returns: a sub-view with shape `original_shape - coord` (element-wise),
-  ## the offset advanced by `crd2idx(layout, coord)`, strides preserved.
-  let off = crd2idx(t.getLayout(), coord)
+  ## the origin advanced by `crd2idx(layout, coord)`, XOR for F2-strided
+  ## layouts and ordinary addition otherwise, strides preserved.
   let ns = zipLeavesWith(t.shape, coord):
     it_a - it_b
-  make_view(t.data, make_layout(ns, t.stride), t.offset + off)
+  make_view(t.data, make_layout(ns, t.stride), crd2idx(t.getLayout(), coord, t.offset))
 
 func displace*(t: TensorOwned, coord: IntOrIntTuple): auto {.inline, noInit.} =
   ## Offset TensorOwned by `coord` (logical coords). Returns a sub-view whose shape is

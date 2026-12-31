@@ -29,6 +29,8 @@ template `*`*(c: X, s: int): Int[0] = Int[0]()
 template `*`*[V: static int](c: X, s: Int[V]): Int[0] = Int[0]()
 template `*`*(s: int, c: X): Int[0] = Int[0]()
 template `*`*[V: static int](s: Int[V], c: X): Int[0] = Int[0]()
+template `*`*[V: static int](c: X, s: F2[V]): F2[0] = F2[0]()
+template `*`*[V: static int](s: F2[V], c: X): F2[0] = F2[0]()
 
 # X coords contribute 0 to any crd2idx inner product, the marker
 # arithmetic folds through the scalar leaf dispatch

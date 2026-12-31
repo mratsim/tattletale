@@ -68,7 +68,7 @@ func atAxisIndex*(src: TensorView, axis: static int, idx: int): auto =
   else:
     let others = src.sliceAxes(axis)
     let axisAlone = src.diceAxes(axis)
-    make_view(src.data, others, src.offset + crd2idx(axisAlone, idx))
+    make_view(src.data, others, crd2idx(axisAlone, idx, src.offset))
 
 func alongAxisAt*(src: TensorView, axis: static int, idx: int): auto =
   ## Returns a rank-1 view of the `axis` strip of `src`.
@@ -81,4 +81,4 @@ func alongAxisAt*(src: TensorView, axis: static int, idx: int): auto =
   else:
     let others = src.sliceAxes(axis)
     let axisAlone = src.diceAxes(axis)
-    make_view(src.data, axisAlone, src.offset + crd2idx(others, idx))
+    make_view(src.data, axisAlone, crd2idx(others, idx, src.offset))
