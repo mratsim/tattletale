@@ -5,7 +5,7 @@
 ## Run:
 ##   nim c -r --hints:off --warnings:off \
 ##     --outdir:build/tests --nimcache:nimcache/tests \
-##     workspace/crucible/tests/codegen/cuda/functions/t_cuda_addr_space_implicit_result_same_space.nim
+##     workspace/crucible/tests/codegen/cuda/addr_space/t_cuda_addr_space_implicit_result_same_space.nim
 
 import workspace/crucible
 

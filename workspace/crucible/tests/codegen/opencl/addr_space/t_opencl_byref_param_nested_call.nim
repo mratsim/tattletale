@@ -5,7 +5,7 @@
 ## Run:
 ##   nim c -r --hints:off --warnings:off \
 ##     --outdir:build/tests --nimcache:nimcache/tests \
-##     workspace/crucible/tests/codegen/opencl/functions/t_opencl_byref_param_nested_call.nim
+##     workspace/crucible/tests/codegen/opencl/addr_space/t_opencl_byref_param_nested_call.nim
 
 import workspace/crucible
 

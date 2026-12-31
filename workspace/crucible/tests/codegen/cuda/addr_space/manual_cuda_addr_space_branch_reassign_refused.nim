@@ -8,7 +8,7 @@
 ## Run:
 ##   nim c --hints:off --warnings:off \
 ##     --outdir:build/tests --nimcache:nimcache/tests \
-##     workspace/crucible/tests/codegen/cuda/functions/manual_cuda_addr_space_branch_reassign_refused.nim
+##     workspace/crucible/tests/codegen/cuda/addr_space/manual_cuda_addr_space_branch_reassign_refused.nim
 
 import workspace/crucible
 
