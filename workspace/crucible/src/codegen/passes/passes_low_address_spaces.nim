@@ -575,6 +575,8 @@ proc rewriteAsgn(s: CirStmt, r: var BodyRewrite, blockId: int, outSeq: var seq[C
   r.provisionalVars.excl(active)
   if rhsT != nil and curT != nil and r.vars.hasKey(active) and
       typeKey(rhsT, false, false) == typeKey(curT, false, false):
+    if r.inferRet and origName == "result":
+      r.observedReturns.add rhsT
     if sameType(rhsT, curT):
       rewriteExpr(s.lhs, r)
       s.lhs.typ = rhsT
