@@ -1,6 +1,6 @@
 ## CUDA: recursive pointer-returning device function specialized on a shared pointer
 ##
-## Test that a recursive device function returning a shared pointer leaf compiles and reads through the returned pointer.
+## Test that recursive device functions returning a shared pointer leaf read through the returned pointer in both return and result forms.
 ##
 ## Run:
 ##   nim c -r --hints:off --warnings:off \
@@ -14,6 +14,11 @@ proc rec(p: ptr UncheckedArray[uint32], n: int32): ptr UncheckedArray[uint32] {.
     return p
   return rec(p, n - 1)
 
+proc recResult(p: ptr UncheckedArray[uint32], n: int32): ptr UncheckedArray[uint32] {.device.} =
+  if n == 0:
+    return p
+  result = recResult(p, n - 1)
+
 const recursiveReturnKernel = cuda:
   proc kern(outp: ptr UncheckedArray[uint32], inp: ptr UncheckedArray[uint32]) {.global.} =
     var scratch {.smem.}: array[4, uint32]
@@ -25,6 +30,8 @@ const recursiveReturnKernel = cuda:
       let shared = cast[ptr UncheckedArray[uint32]](addr scratch[0])
       outp[0] = rec(shared, 3)[0]
       outp[1] = rec(inp, 3)[0]
+      outp[2] = recResult(shared, 3)[0]
+      outp[3] = recResult(inp, 3)[0]
 
 proc runTest() =
   var engine = newEngine(runCuda)
@@ -32,7 +39,7 @@ proc runTest() =
   var inp: array[4, uint32]
   for i in 0 ..< 4:
     inp[i] = uint32(i + 1)
-  var outp: array[2, uint32]
+  var outp: array[4, uint32]
   let outpDev = engine.allocDevice(uint32, outp.len)
   let inpDev = engine.allocDevice(uint32, inp.len)
   engine.copyToDeviceFromHost(inpDev, inp)
@@ -40,6 +47,8 @@ proc runTest() =
   engine.copyToHostFromDevice(outp, outpDev)
   doAssert outp[0] == 11'u32, "shared recursive return: " & $outp[0]
   doAssert outp[1] == 1'u32, "global recursive return: " & $outp[1]
+  doAssert outp[2] == 11'u32, "shared recursive result: " & $outp[2]
+  doAssert outp[3] == 1'u32, "global recursive result: " & $outp[3]
   echo "[OK] CUDA: recursive pointer-returning callee keeps the shared return space"
 
 when isMainModule:

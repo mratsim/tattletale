@@ -581,8 +581,7 @@ proc rewriteAsgn(s: CirStmt, r: var BodyRewrite, blockId: int, outSeq: var seq[C
   let active = r.renames.getOrDefault(origName, origName)
   let curT = if r.env.hasKey(active): r.env[active] else: nil
   if r.inferRet and isProvisional(s.rhs, r) and r.vars.hasKey(active):
-    if origName != "result":
-      r.provisionalVars.incl(active)
+    r.provisionalVars.incl(active)
     rewriteExpr(s.lhs, r)
     r.touched.incl(origName)
     outSeq.add s
