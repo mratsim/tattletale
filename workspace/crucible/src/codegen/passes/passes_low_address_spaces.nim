@@ -528,8 +528,10 @@ proc rewriteAsgn(s: CirStmt, r: var BodyRewrite, blockId: int, outSeq: var seq[C
           if not sameType(newRootT, curRootT):
             let decl = r.vars.getOrDefault(rootActive)
             let isResultInfer = rootSource == "result" and r.inferRet
+            if rootActive in r.addressTaken:
+              raiseAssert("address-space reassignment of address-taken local '" & rootSource & "' is unsupported")
             let canRetype = decl != nil and rootActive == rootSource and decl.init == nil and
-              (isResultInfer or (r.declBlock.getOrDefault(rootActive, -1) == blockId and not rootTouchedBefore))
+              (isResultInfer or not rootTouchedBefore)
             if canRetype:
               r.env[rootActive] = newRootT
               decl.declType = newRootT
@@ -538,9 +540,9 @@ proc rewriteAsgn(s: CirStmt, r: var BodyRewrite, blockId: int, outSeq: var seq[C
               outSeq.add s
               return
             if r.declBlock.getOrDefault(rootActive, -1) != blockId:
+              if decl != nil and decl.init == nil:
+                raiseAssert("conflicting address-space reassignment of '" & rootSource & "' in a nested block; assign one address space in the declaration block")
               raiseAssert("address-space reassignment of '" & rootSource & "' inside a nested block is unsupported; assign in the declaration block")
-            if rootActive in r.addressTaken:
-              raiseAssert("address-space reassignment of address-taken local '" & rootSource & "' is unsupported")
             for st in steps:
               if st.kind == asArrayElem:
                 raiseAssert("address-space reassignment of an array element in '" & rootSource & "' is unsupported; an array holds one element address space")
@@ -585,8 +587,10 @@ proc rewriteAsgn(s: CirStmt, r: var BodyRewrite, blockId: int, outSeq: var seq[C
       return
     let decl = r.vars[active]
     let isResultInfer = origName == "result" and r.inferRet
+    if active in r.addressTaken:
+      raiseAssert("address-space reassignment of address-taken local '" & origName & "' is unsupported")
     let canRetype = active == origName and decl.init == nil and
-      (isResultInfer or (r.declBlock.getOrDefault(active, -1) == blockId and origName notin r.touched))
+      (isResultInfer or origName notin r.touched)
     if canRetype:
       r.env[active] = rhsT
       decl.declType = rhsT
@@ -596,9 +600,9 @@ proc rewriteAsgn(s: CirStmt, r: var BodyRewrite, blockId: int, outSeq: var seq[C
       outSeq.add s
       return
     if r.declBlock.getOrDefault(active, -1) != blockId:
+      if decl.init == nil:
+        raiseAssert("conflicting address-space reassignment of '" & origName & "' in a nested block; assign one address space in the declaration block")
       raiseAssert("address-space reassignment of '" & origName & "' inside a nested block is unsupported; assign in the declaration block")
-    if active in r.addressTaken:
-      raiseAssert("address-space reassignment of address-taken local '" & origName & "' is unsupported")
     let fresh = r.binder.claimTempName(origName)
     let newVar = varD(fresh, rhsT, s.rhs, decl.addressSpace)
     r.env[fresh] = rhsT
