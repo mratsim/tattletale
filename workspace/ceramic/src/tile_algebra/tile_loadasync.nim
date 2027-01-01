@@ -19,56 +19,77 @@ import workspace/ceramic/src/hardware/h_copy_registry
 import workspace/ceramic/src/hardware/h_copy_properties
 import workspace/ceramic/src/hardware/h_copy_dispatch
 
-proc layoutShapeStrideTypes(layoutTy: NimNode): tuple[shapeTy, strideTy: NimNode] {.compileTime.} =
+func layoutShapeStrideTypes(layoutTy: NimNode): tuple[shapeTy, strideTy: NimNode] {.compileTime.} =
   var lt = layoutTy
   if lt.kind == nnkBracketExpr and lt[0].kind == nnkSym and lt[0].strVal == "typeDesc":
     lt = lt[1]
   layoutTypeArgs(lt)
 
-proc layoutIsScalarInt(layoutTy: NimNode): bool {.compileTime.} =
+func checkF2Layout(layoutTy: NimNode, elemBytes: int, role: string) {.compileTime.} =
+  let chunkElems = 16 div elemBytes
+  if chunkElems == 1:
+    raiseAssert role & ": F2 chunk layout requires element size below 16 bytes"
   let (sh, st) = layoutShapeStrideTypes(layoutTy)
-  if not sh.isTupleTy() or not st.isTupleTy():
-    return false
-  if sh.len != 2 or st.len != 2:
-    return false
-  isScalarTy(sh[0]) and isScalarTy(sh[1]) and
-    isScalarTy(st[0]) and isScalarTy(st[1])
+  if not sh.isTupleTy() or sh.len != 2 or
+      not st.isTupleTy() or st.len != 2:
+    raiseAssert role & ": layout must use flat rank-2 shape and stride tuples"
+  if not isScalarTy(sh[0]) or not isScalarTy(sh[1]):
+    raiseAssert role & ": shape dimensions must be scalar integers"
+  if not isF2Ty(st[0]) or not isF2Ty(st[1]):
+    raiseAssert role & ": strides must both be F2 strides"
+  let rows = sh[0].getStaticInt()
+  let cols = sh[1].getStaticInt()
+  if rows == DynamicSentinel or cols == DynamicSentinel:
+    raiseAssert role & ": F2 layout requires statically known shape dimensions"
+  if rows <= 0 or cols <= 0 or
+      (rows and (rows - 1)) != 0 or (cols and (cols - 1)) != 0:
+    raiseAssert role & ": F2 layout shape dimensions must be positive powers of two"
+  if cols mod chunkElems != 0:
+    raiseAssert role & ": last dimension must be a multiple of " & $chunkElems & " elements"
+  let sr = st[0].getF2StaticInt()
+  let sc = st[1].getF2StaticInt()
+  if sc != 1:
+    raiseAssert role & ": last stride must be F2[1] for contiguous chunks"
+  if rows > 1:
+    if (sr and (chunkElems - 1)) != 0:
+      raiseAssert role & ": dimension 0 stride must be a multiple of " & $chunkElems & " elements"
+    if sr < cols or sr >= 2 * cols:
+      raiseAssert role & ": dimension 0 stride must have its top bit at " & $cols & " with no higher bit"
 
-macro layoutScalarInt(layoutTy: typedesc): untyped =
-  result = newLit(layoutIsScalarInt(layoutTy.getTypeInst()))
-
-template requireLastStrideOne(layout: untyped) =
-  when typeof(layout.stride[1]) is Int:
-    static:
-      doAssert layout.stride[1] === 1,
-        "loadAsync: last-dimension stride must be 1"
+macro checkLayout(layoutTy: typedesc, elemBytes: static int,
+                  allowF2: static bool, requireInjective: static bool,
+                  role: static string): untyped =
+  let ty = layoutTy.getTypeInst()
+  let (sh, st) = layoutShapeStrideTypes(ty)
+  let isF2Layout = sh.isTupleTy() and sh.len == 2 and
+                   st.isTupleTy() and st.len == 2 and
+                   isF2Ty(st[0]) and isF2Ty(st[1])
+  if isF2Layout:
+    if not allowF2:
+      raiseAssert role & ": F2 strides are only allowed on the destination"
+    checkF2Layout(ty, elemBytes, role)
+  elif sh.isTupleTy() and sh.len == 2 and st.isTupleTy() and st.len == 2 and
+       isScalarTy(st[0]) and isScalarTy(st[1]):
+    if not isScalarTy(sh[0]) or not isScalarTy(sh[1]):
+      raiseAssert role & ": shape dimensions must be scalar integers"
+    if st[1].getStaticInt() != 1:
+      raiseAssert role & ": last stride must be statically 1"
+    let chunkElems = 16 div elemBytes
+    let rows = sh[0].getStaticInt()
+    let cols = sh[1].getStaticInt()
+    let rowStride = st[0].getStaticInt()
+    if rows != DynamicSentinel and rows <= 0:
+      raiseAssert role & ": dimension 0 size must be positive"
+    if cols != DynamicSentinel and (cols <= 0 or cols mod chunkElems != 0):
+      raiseAssert role & ": last dimension must be a multiple of " & $chunkElems & " elements"
+    if rowStride != DynamicSentinel and (rowStride * elemBytes) mod 16 != 0:
+      raiseAssert role & ": dimension 0 stride must be 16-byte aligned"
+    if requireInjective and rows != DynamicSentinel and cols != DynamicSentinel and
+        rowStride != DynamicSentinel and rows > 1 and rowStride < cols:
+      raiseAssert role & ": destination dimension 0 modes must not overlap"
   else:
-    {.error: "loadAsync: last-dimension stride must be statically 1".}
-
-template requireDestinationColsMultiple(layout: untyped, chunkElems: static int) =
-  when typeof(layout.shape[1]) is Int:
-    static:
-      doAssert (layout.shape[1] mod chunkElems) === 0,
-        "loadAsync: destination last dimension must be a multiple of chunkElems"
-
-template requireSourceColsMultiple(layout: untyped, chunkElems: static int) =
-  when typeof(layout.shape[1]) is Int:
-    static:
-      doAssert (layout.shape[1] mod chunkElems) === 0,
-        "loadAsync: source last dimension must be a multiple of chunkElems"
-
-template requireInjectiveDestination(layout: untyped) =
-  when typeof(layout.shape[0]) is Int and typeof(layout.shape[1]) is Int and
-      typeof(layout.stride[0]) is Int:
-    static:
-      doAssert layout.shape[0] <= 1 or layout.stride[0] >= layout.shape[1],
-        "loadAsync: destination layout rows must not overlap"
-
-template requireRowStrideAligned(layout: untyped, elemType: typedesc) =
-  when typeof(layout.stride[0]) is Int:
-    static:
-      doAssert (layout.stride[0] * sizeof(elemType)) mod 16 === 0,
-        "loadAsync: row stride must be 16-byte aligned"
+    raiseAssert role & ": strides must be scalar integers or all-F2"
+  result = newStmtList()
 
 func loadAsync*[D: SharedTensorView; S: TensorView](dst: D, src: S, tileCoord: (int, int), threadIdx: int, num_threads: int) {.inline.} =
   ## Copy the shared tile `dst` from `src` at `tileCoord`.
@@ -78,13 +99,20 @@ func loadAsync*[D: SharedTensorView; S: TensorView](dst: D, src: S, tileCoord: (
   ## Runtime shape values, offsets, `tileCoord` values, and source last dimensions are caller contracts.
   ##
   ## Precondition:
-  ## - CUDA target, tagged `SharedTensorView` destination, untagged `TensorView` source,
-  ##   and rank-2 scalar-integer layouts with last-dimension stride 1
+  ## - CUDA target, tagged `SharedTensorView` destination, untagged `TensorView` source
   ## - source and destination element types match
-  ## - `sizeof(T) <= 16` and `16 mod sizeof(T) == 0`
-  ## - destination and source last dimensions are multiples of `16 div sizeof(T)`
-  ## - destination layout injective: `shape[0] <= 1` or `stride[0] >= shape[1]`
-  ## - chunk start addresses (base + view offset + layout offset) and `tileCoord` arithmetic are 16-byte aligned
+  ## - rank-2 flat shapes with scalar-integer shape dimensions, `sizeof(T) <= 16`,
+  ##   `16 mod sizeof(T) == 0`, and destination and source last dimensions are multiples
+  ##   of `16 div sizeof(T)`
+  ## - chunk start addresses (base + view offset + layout offset) and `tileCoord`
+  ##   arithmetic are 16-byte aligned
+  ##
+  ## Static layout proof:
+  ## - scalar-integer strides require last-dimension stride 1, 16-byte aligned
+  ##   dimension-0 stride, and injective destination dimension-0 modes
+  ## - F2-swizzled destination:
+  ##   power-of-two static shape, `F2[1]` last stride, element size below 16 bytes
+  ##   chunk-aligned `F2[sr]` top bit at destination width, scalar-integer source layout
   # Note: the D and S indirection trick allows keeping the {.smem.} pragma on dst and src
   when not hasSmemTag(dst):
     {.error: "loadAsync: destination must be a tagged SharedTensorView".}
@@ -98,25 +126,19 @@ func loadAsync*[D: SharedTensorView; S: TensorView](dst: D, src: S, tileCoord: (
     {.error: "loadAsync: destination layout rank must be 2".}
   elif src.layout.rank() != 2:
     {.error: "loadAsync: source layout rank must be 2".}
-  elif not layoutScalarInt(typeof(dst.layout)) or not layoutScalarInt(typeof(src.layout)):
-    {.error: "loadAsync: layouts must use scalar integer dimensions and strides".}
   else:
-    const chunkElems = 16 div sizeof(dst.data[0])
+    const elemBytes = sizeof(dst.data[0])
+    const chunkElems = 16 div elemBytes
     const atom = typeof(dst.data[0]).getCopyAsyncAtom()
     const atomVecBytes = atom.getVecBytes()
     static:
-      doAssert sizeof(dst.data[0]) <= 16, "loadAsync: element size must be at most 16 bytes"
-      doAssert 16 mod sizeof(dst.data[0]) == 0, "loadAsync: element size must divide 16"
-      doAssert atomVecBytes div sizeof(dst.data[0]) == chunkElems,
+      doAssert elemBytes <= 16, "loadAsync: element size must be at most 16 bytes"
+      doAssert 16 mod elemBytes == 0, "loadAsync: element size must divide 16"
+      doAssert atomVecBytes div elemBytes == chunkElems,
         "loadAsync: chunk width must equal the copy atom vector width"
 
-    requireLastStrideOne(dst.layout)
-    requireLastStrideOne(src.layout)
-    requireDestinationColsMultiple(dst.layout, chunkElems)
-    requireSourceColsMultiple(src.layout, chunkElems)
-    requireInjectiveDestination(dst.layout)
-    requireRowStrideAligned(dst.layout, typeof(dst.data[0]))
-    requireRowStrideAligned(src.layout, typeof(dst.data[0]))
+    checkLayout(typeof(dst.layout), elemBytes, allowF2 = true, requireInjective = true, "loadAsync destination")
+    checkLayout(typeof(src.layout), elemBytes, allowF2 = false, requireInjective = false, "loadAsync source")
 
     let dstRows = dst.layout.shape[0]
     let dstCols = dst.layout.shape[1]
