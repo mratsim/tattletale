@@ -410,6 +410,9 @@ proc convBuiltinText*(ctx: var auto, call: CirExpr, args: seq[string]): string =
   let pt = call.callee.typ
   if pt == nil or pt.kind != ctProc or pt.params.len != 1 or pt.ret == nil:
     return ""
+  let bitsKinds = {ctInt, ctUint, ctFloat, ctBf16}
+  if pt.params[0].kind notin bitsKinds or pt.ret.kind notin bitsKinds:
+    return ""
   let txt = ConvBuiltinNames.getOrDefault((ctx.backend,
       getCellToken(pt.params[0].kind, pt.params[0].bits),
       getCellToken(pt.ret.kind, pt.ret.bits)), "")

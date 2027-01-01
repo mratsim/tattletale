@@ -281,8 +281,14 @@ func harvestedCallee(ctx: var CirFrontend, calleeSym: NimNode): CirExpr =
     if body.isNil or isTriviaBody(body):
       raiseAssert("call to " & calleeSym.repr & " has no body to lower")
     ctx.harvestProc(calleeSym, entry.name)
-  let calleeName = if calleeBuiltin: calleeSym.strVal
-                   else: entry.name
+  let cudaName = calleeSym.getPragmaItem("cudaName")
+  let calleeName =
+    if cudaName != nil and cudaName.len >= 2:
+      cudaName[1].strVal
+    elif calleeBuiltin:
+      calleeSym.strVal
+    else:
+      entry.name
   result = sym(calleeName, entry.fnType, calleeBuiltin)
   if calleeBuiltin:
     let payload = builtinKindPayload(calleeSym)
