@@ -98,4 +98,3 @@ proc runTests() =
 
 when isMainModule:
   runTests()
-  echo "OK: shared scope tag tests passed"
