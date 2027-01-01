@@ -152,6 +152,8 @@ proc runRefusalChecks() =
   rejects(loadAsync(make_view_smem(addr b20[0], make_layout((4, 16), LayoutRight)), v20, (0, 0), 0, 32))
   let badShapeShared = make_view_smem(addr smemBuf[0], make_layout((4, 10), LayoutRight))
   rejects(loadAsync(badShapeShared, plainView, (0, 0), 0, 32))
+  let badSrcCols = make_view(addr plainBuf[0], make_layout((4, 14), (16, 1)))
+  rejects(loadAsync(taggedView, badSrcCols, (0, 0), 0, 32))
   var u8Buf: array[64, uint8]
   let u8View = make_view(addr u8Buf[0], make_layout((4, 16), LayoutRight))
   rejects(loadAsync(taggedView, u8View, (0, 0), 0, 32))

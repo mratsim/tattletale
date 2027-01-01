@@ -51,6 +51,12 @@ template requireDestinationColsMultiple(layout: untyped, chunkElems: static int)
       doAssert (layout.shape[1] mod chunkElems) === 0,
         "loadAsync: destination last dimension must be a multiple of chunkElems"
 
+template requireSourceColsMultiple(layout: untyped, chunkElems: static int) =
+  when typeof(layout.shape[1]) is Int:
+    static:
+      doAssert (layout.shape[1] mod chunkElems) === 0,
+        "loadAsync: source last dimension must be a multiple of chunkElems"
+
 template requireInjectiveDestination(layout: untyped) =
   when typeof(layout.shape[0]) is Int and typeof(layout.shape[1]) is Int and
       typeof(layout.stride[0]) is Int:
@@ -69,13 +75,14 @@ func loadAsync*[D: SharedTensorView; S: TensorView](dst: D, src: S, tileCoord: (
   ##
   ## Emits one 16-byte cp.async chunk per owned chunk without committing.
   ## Static leaves are rejected at compile time.
-  ## Runtime shape, offset, and `tileCoord` values are caller contracts.
+  ## Runtime shape values, offsets, `tileCoord` values, and source last dimensions are caller contracts.
   ##
   ## Precondition:
   ## - CUDA target, tagged `SharedTensorView` destination, untagged `TensorView` source,
   ##   and rank-2 scalar-integer layouts with last-dimension stride 1
   ## - source and destination element types match
-  ## - `sizeof(T) <= 16`, `16 mod sizeof(T) == 0`, and destination last dimension a multiple of `16 div sizeof(T)`
+  ## - `sizeof(T) <= 16` and `16 mod sizeof(T) == 0`
+  ## - destination and source last dimensions are multiples of `16 div sizeof(T)`
   ## - destination layout injective: `shape[0] <= 1` or `stride[0] >= shape[1]`
   ## - chunk start addresses (base + view offset + layout offset) and `tileCoord` arithmetic are 16-byte aligned
   # Note: the D and S indirection trick allows keeping the {.smem.} pragma on dst and src
@@ -106,6 +113,7 @@ func loadAsync*[D: SharedTensorView; S: TensorView](dst: D, src: S, tileCoord: (
     requireLastStrideOne(dst.layout)
     requireLastStrideOne(src.layout)
     requireDestinationColsMultiple(dst.layout, chunkElems)
+    requireSourceColsMultiple(src.layout, chunkElems)
     requireInjectiveDestination(dst.layout)
     requireRowStrideAligned(dst.layout, typeof(dst.data[0]))
     requireRowStrideAligned(src.layout, typeof(dst.data[0]))
