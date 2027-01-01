@@ -74,6 +74,7 @@ func loadAsync*[D: SharedTensorView; S: TensorView](dst: D, src: S, tileCoord: (
   ## Precondition:
   ## - CUDA target, tagged `SharedTensorView` destination, untagged `TensorView` source,
   ##   and rank-2 scalar-integer layouts with last-dimension stride 1
+  ## - source and destination element types match
   ## - `sizeof(T) <= 16`, `16 mod sizeof(T) == 0`, and destination last dimension a multiple of `16 div sizeof(T)`
   ## - destination layout injective: `shape[0] <= 1` or `stride[0] >= shape[1]`
   ## - chunk start addresses (base + view offset + layout offset) and `tileCoord` arithmetic are 16-byte aligned
@@ -84,6 +85,8 @@ func loadAsync*[D: SharedTensorView; S: TensorView](dst: D, src: S, tileCoord: (
     {.error: "loadAsync: source must be an untagged TensorView".}
   elif crucibleCompileTarget != ctCuda:
     {.error: "loadAsync: CUDA target required".}
+  elif not (typeof(dst.data[0]) is typeof(src.data[0])):
+    {.error: "loadAsync: source and destination element types must match".}
   elif dst.layout.rank() != 2:
     {.error: "loadAsync: destination layout rank must be 2".}
   elif src.layout.rank() != 2:
