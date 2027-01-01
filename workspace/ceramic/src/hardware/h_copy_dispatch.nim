@@ -7,7 +7,7 @@
 
 ## Copy dispatch, bridging the copy-atom catalog (h_copy_registry.nim) with the hardware copy instructions.
 
-import std/macros
+import std/[macros, strutils]
 import ./h_copy_registry
 import ./h_copy_configgen
 import ./h_copy_properties
@@ -149,3 +149,41 @@ func wait_group*(T: typedesc; N: static int) {.inline.} =
   ## - the buffering depth is N + 1 stages
   ## - Wraps the atom-level wait_group with the resolved atom.
   wait_group(getCopyAsyncAtom(T), N)
+
+# ═══════════════════════════════════════════════════════════════════════
+#  ldmatrix: synchronous shared -> register fragment load
+# ═══════════════════════════════════════════════════════════════════════
+
+macro ldmatrix*(atom: static CopyAtom, laneAddr: typed): untyped =
+  ## Emit one SM75 ldmatrix instruction for `atom` at the lane's shared address.
+  ## Returns the atom's per-lane `uint32` register words as a tuple.
+  let name = $atom
+  let instr = bindSym(name & "_instr").getImpl()[2].strVal
+  if not instr.startsWith("ldmatrix.sync.aligned."):
+    error("ldmatrix: atom " & name & " is not an ldmatrix atom")
+  let regs = bindSym(name & "_vecBytes").getImpl()[2].intVal div 4
+  var varSec = newTree(nnkVarSection)
+  var rIds: seq[NimNode]
+  var outIdx: seq[string]
+  var outClauses: seq[string]
+  for i in 0 ..< regs:
+    let rid = ident("ldmR" & $i)
+    varSec.add newTree(nnkIdentDefs, rid, ident"uint32", newEmptyNode())
+    rIds.add rid
+    outIdx.add "%" & $i
+    outClauses.add "\"=r\"(`" & rid.strVal & "`)"
+  let asmStr = "\"" & instr & " {" & outIdx.join(", ") &
+    "}, [%" & $regs & "];\" : " & outClauses.join(", ") &
+    " : \"r\"(`ldmSmem`) : \"memory\""
+  var body = newStmtList()
+  body.add newTree(nnkLetSection,
+    newTree(nnkIdentDefs, ident"ldmAddr", newEmptyNode(), laneAddr),
+    newTree(nnkIdentDefs, ident"ldmSmem", newEmptyNode(),
+      bindSym"cvtaGenericToShared".newCall(ident"ldmAddr")))
+  body.add varSec
+  body.add newTree(nnkAsmStmt, newEmptyNode(), newLit(asmStr))
+  var tupleN = newTree(nnkTupleConstr)
+  for rid in rIds:
+    tupleN.add rid
+  body.add tupleN
+  result = newTree(nnkBlockExpr, newEmptyNode(), body)

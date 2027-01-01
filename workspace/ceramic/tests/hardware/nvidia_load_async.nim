@@ -1,6 +1,6 @@
 ## Asynchronous loading verbs on CUDA
 ##
-## Test that `loadAsync` copies in-bounds chunks with exact values and zero-fills out-of-bounds chunks.
+## Test that `loadAsync` copies scalar-integer and F2-swizzled chunks with exact placement and zero-fills out-of-bounds chunks.
 ## Test that one commit groups both operands and `loadAsyncWait` drains committed groups at static depth.
 ## Test that runtime thread counts, thread indices, shapes, offsets, and tile coordinates are honored with a barrier.
 ##
@@ -91,6 +91,21 @@ const paddedKernel = cuda:
     for i in 0 ..< 92:
       outp[i] = s.data[i]
 
+const swizzledKernel = cuda:
+  proc swizzledKernel(outp, src: ptr UncheckedArray[float32], rows, cols, stride, num_threads: int32) {.global.} =
+    var buf {.smem, align(16).}: array[128, float32]
+    for i in 0 ..< 128:
+      buf[i] = 99.0'f32
+    syncthreads()
+    let dst = make_view_smem(addr buf[0], make_layout((8, 16), (F2[20](), F2[1]())))
+    let sv = make_view(addr src[0], make_layout((int(rows), int(cols)), (int(stride), 1)))
+    loadAsync(dst, sv, (0, 0), getLocalThreadID(), int(num_threads))
+    loadAsyncCommit()
+    loadAsyncWait(0)
+    syncthreads()
+    for i in 0 ..< 128:
+      outp[i] = buf[i]
+
 const twoGroupKernel = cuda:
   proc twoGroupKernel(outp, srcA, srcB: ptr UncheckedArray[float32], num_threads: int32) {.global.} =
     var sA {.smem, align(16).}: tile(float32, make_layout((8, 16), LayoutRight))
@@ -142,6 +157,20 @@ proc runRefusalChecks() =
   let f2Layout = make_layout((4, 16), (F2[1](), F2[9]()))
   let f2Shared = make_view_smem(addr smemBuf[0], f2Layout)
   rejects(loadAsync(f2Shared, plainView, (0, 0), 0, 32))
+  let f2BadLast = make_layout((8, 16), (F2[16](), F2[3]()))
+  rejects(loadAsync(make_view_smem(addr smemBuf[0], f2BadLast), plainView, (0, 0), 0, 32))
+  let f2HighBitLast = make_layout((8, 16), (F2[20](), F2[17]()))
+  rejects(loadAsync(make_view_smem(addr smemBuf[0], f2HighBitLast), plainView, (0, 0), 0, 32))
+  let f2NonInjective = make_layout((8, 16), (F2[4](), F2[1]()))
+  rejects(loadAsync(make_view_smem(addr smemBuf[0], f2NonInjective), plainView, (0, 0), 0, 32))
+  let f2HighRow = make_layout((8, 16), (F2[32](), F2[1]()))
+  rejects(loadAsync(make_view_smem(addr smemBuf[0], f2HighRow), plainView, (0, 0), 0, 32))
+  let f2BadRowGranule = make_layout((8, 16), (F2[18](), F2[1]()))
+  rejects(loadAsync(make_view_smem(addr smemBuf[0], f2BadRowGranule), plainView, (0, 0), 0, 32))
+  let f2NotPow2 = make_layout((6, 16), (F2[20](), F2[1]()))
+  rejects(loadAsync(make_view_smem(addr smemBuf[0], f2NotPow2), plainView, (0, 0), 0, 32))
+  let f2Source = make_view(addr plainBuf[0], make_layout((8, 16), (F2[20](), F2[1]())))
+  rejects(loadAsync(taggedView, f2Source, (0, 0), 0, 32))
   let leftShared = make_view_smem(addr smemBuf[0], make_layout((4, 16), LayoutLeft))
   rejects(loadAsync(leftShared, plainView, (0, 0), 0, 32))
   var b12: array[64, Bytes12]
@@ -273,6 +302,47 @@ proc runTests() =
       for c in 8 ..< 12:
         doAssert got[r * 12 + c] == 99.0'f32,
           "padded gap index (" & $r & ", " & $c & "): got " & $got[r * 12 + c] & " want 99"
+
+  block:
+    engine.ingest(swizzledKernel)
+    var srcBuf: array[128, float32]
+    for i in 0 ..< 128:
+      srcBuf[i] = float32(i)
+    let sDev = engine.allocDevice(float32, 128)
+    engine.copyToDeviceFromHost(sDev, srcBuf)
+    let oDev = engine.allocDevice(float32, 128)
+    var got: array[128, float32]
+    var expected: array[128, float32]
+    for i in 0 ..< 128:
+      expected[i] = 99.0'f32
+    for r in 0 ..< 8:
+      for c in 0 ..< 16:
+        expected[(r shl 4) xor (r shl 2) xor c] = srcBuf[r * 16 + c]
+    engine.launchKernel<<(grid: (1, 1), blk: (32, 1))>>(
+      "swizzledKernel", oDev, (sDev, 8'i32, 16'i32, 16'i32, 32'i32))
+    engine.copyToHostFromDevice(got, oDev)
+    for i in 0 ..< 128:
+      doAssert got[i] == expected[i],
+        "swizzled in-bounds raw index " & $i & ": got " & $got[i] &
+        " want " & $expected[i]
+    var srcOob: array[48, float32]
+    for i in 0 ..< 48:
+      srcOob[i] = float32(i + 1)
+    let sOob = engine.allocDevice(float32, 48)
+    engine.copyToDeviceFromHost(sOob, srcOob)
+    for i in 0 ..< 128:
+      expected[i] = 0.0'f32
+    for r in 0 ..< 8:
+      for c in 0 ..< 16:
+        if r < 6 and c < 8:
+          expected[(r shl 4) xor (r shl 2) xor c] = srcOob[r * 8 + c]
+    engine.launchKernel<<(grid: (1, 1), blk: (32, 1))>>(
+      "swizzledKernel", oDev, (sOob, 6'i32, 8'i32, 8'i32, 32'i32))
+    engine.copyToHostFromDevice(got, oDev)
+    for i in 0 ..< 128:
+      doAssert got[i] == expected[i],
+        "swizzled out-of-bounds raw index " & $i & ": got " & $got[i] &
+        " want " & $expected[i]
 
   block:
     engine.ingest(twoGroupKernel)
