@@ -194,9 +194,10 @@ proc checkLocalVar(ctx: var PrintCtx, s: CirStmt): bool =
   true
 
 proc emitLocalDecl(ctx: var PrintCtx, s: CirStmt): string =
+  let alignTxt = if s.alignment > 0: "__align__(" & $s.alignment & ") " else: ""
   if s.addressSpace == caThreadgroup:
-    return "__shared__ " & emitCudaType(s.declType, s.name, false)
-  emitCudaType(s.declType, s.name, false)
+    return "__shared__ " & alignTxt & emitCudaType(s.declType, s.name, false)
+  alignTxt & emitCudaType(s.declType, s.name, false)
 
 proc printAsm(ctx: var PrintCtx, s: CirStmt): string =
   let pad = spaces(ctx.indent * 2)

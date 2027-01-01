@@ -218,6 +218,8 @@ type
       declType*: CirType
       init*: CirExpr
       addressSpace*: AddressSpace
+      alignment*: int
+      ## Explicit power-of-two byte alignment, 0 when the declaration requests none.
     of sAsgn:
       lhs*, rhs*: CirExpr
     of sIte:

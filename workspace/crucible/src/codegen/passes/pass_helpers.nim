@@ -173,6 +173,7 @@ proc cloneStmts*(stmts: seq[CirStmt]): seq[CirStmt] =
       c.declType = s.declType
       c.init = cloneExpr(s.init)
       c.addressSpace = s.addressSpace
+      c.alignment = s.alignment
     of sAsgn:
       c.lhs = cloneExpr(s.lhs)
       c.rhs = cloneExpr(s.rhs)
