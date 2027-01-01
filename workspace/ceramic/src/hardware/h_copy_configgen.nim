@@ -138,9 +138,10 @@ proc parseCopyAtomDecls(defs: var seq[CopyAtomParams]; body: NimNode) =
         v.expectKind(nnkStrLit)
       of "instr":
         v.expectKind(nnkStrLit)
-        doAssert v.strVal == "" or v.strVal.startsWith("cp.async."),
+        doAssert v.strVal == "" or v.strVal.startsWith("cp.async.") or
+                 v.strVal.startsWith("ldmatrix.sync.aligned."),
           "declareCopyAtoms: invalid instruction `" & v.strVal & "` on atom `" & $name &
-          "` (expected \"\" or a cp.async.* spelling)"
+          "` (expected \"\", a cp.async.* or an ldmatrix.sync.aligned.* spelling)"
       else:
         doAssert false, "declareCopyAtoms: unhandled property `" & keyStr & "`"
       params.props.add (keyStr, v)

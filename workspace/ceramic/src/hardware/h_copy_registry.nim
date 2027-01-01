@@ -112,6 +112,83 @@ declareCopyAtoms:
     instr: "cp.async.wait_group %0"
     waitDepth: 2
 
+  # sm75 ldmatrix register/shared copy atoms
+  # - each lane supplies a 16-byte aligned shared address
+  # - vecBytes is the per-lane register word volume: 4, 8 or 16 bytes
+  # - the T variants transpose each 8x8 16-bit fragment
+  atom SM75_U32x1_LDSM_N:
+    kind: ckCopy
+    srcSpace: spSmem
+    dstSpace: spReg
+    vecBytes: 4
+    minAlign: 16
+    cache: cache_default
+    transpose: false
+    minCudaArch: 750
+    instr: "ldmatrix.sync.aligned.x1.m8n8.shared.b16"
+    commitAtom: "UNIVERSAL_COMMIT"
+    waitAtom: "UNIVERSAL_WAIT"
+  atom SM75_U32x2_LDSM_N:
+    kind: ckCopy
+    srcSpace: spSmem
+    dstSpace: spReg
+    vecBytes: 8
+    minAlign: 16
+    cache: cache_default
+    transpose: false
+    minCudaArch: 750
+    instr: "ldmatrix.sync.aligned.x2.m8n8.shared.b16"
+    commitAtom: "UNIVERSAL_COMMIT"
+    waitAtom: "UNIVERSAL_WAIT"
+  atom SM75_U32x4_LDSM_N:
+    kind: ckCopy
+    srcSpace: spSmem
+    dstSpace: spReg
+    vecBytes: 16
+    minAlign: 16
+    cache: cache_default
+    transpose: false
+    minCudaArch: 750
+    instr: "ldmatrix.sync.aligned.x4.m8n8.shared.b16"
+    commitAtom: "UNIVERSAL_COMMIT"
+    waitAtom: "UNIVERSAL_WAIT"
+  atom SM75_U16x2_LDSM_T:
+    kind: ckCopy
+    srcSpace: spSmem
+    dstSpace: spReg
+    vecBytes: 4
+    minAlign: 16
+    cache: cache_default
+    transpose: true
+    minCudaArch: 750
+    instr: "ldmatrix.sync.aligned.x1.trans.m8n8.shared.b16"
+    commitAtom: "UNIVERSAL_COMMIT"
+    waitAtom: "UNIVERSAL_WAIT"
+  atom SM75_U16x4_LDSM_T:
+    kind: ckCopy
+    srcSpace: spSmem
+    dstSpace: spReg
+    vecBytes: 8
+    minAlign: 16
+    cache: cache_default
+    transpose: true
+    minCudaArch: 750
+    instr: "ldmatrix.sync.aligned.x2.trans.m8n8.shared.b16"
+    commitAtom: "UNIVERSAL_COMMIT"
+    waitAtom: "UNIVERSAL_WAIT"
+  atom SM75_U16x8_LDSM_T:
+    kind: ckCopy
+    srcSpace: spSmem
+    dstSpace: spReg
+    vecBytes: 16
+    minAlign: 16
+    cache: cache_default
+    transpose: true
+    minCudaArch: 750
+    instr: "ldmatrix.sync.aligned.x4.trans.m8n8.shared.b16"
+    commitAtom: "UNIVERSAL_COMMIT"
+    waitAtom: "UNIVERSAL_WAIT"
+
   # Universal commit/wait slots for the blocking tier, no asm, discards
   atom UNIVERSAL_COMMIT:
     kind: ckCommit
