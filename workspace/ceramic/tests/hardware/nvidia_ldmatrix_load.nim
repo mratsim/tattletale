@@ -2,6 +2,7 @@
 ##
 ## Test that tile load from shared storage returns exact ldmatrix fragments
 ## for plain and F2-swizzled bfloat16 layouts.
+## Test that a shared load outside ldmatrix support pads out-of-bounds reads with `padWith`.
 ##
 ## Run:
 ##   nim c -r --hints:off --warnings:off \
@@ -74,6 +75,27 @@ const ldsmLoadKernels = cuda:
     for i in 0 ..< 4:
       outp[lane * 4 + i] = toBf32(rB.data[i])
 
+  proc fallbackPadLoad(outp: ptr UncheckedArray[float32], rows, cols: int32) {.global.} =
+    const mma = tiledMma(float32, bfloat16, bfloat16, 16, 8, 16)
+    const tvmA = mma.getThreadValueMap(opA)
+    const tvmUnsupported = toThreadValueMap(tvmA.layout, (12, 16))
+    let lane = getLocalThreadID()
+    var buf32 {.smem, align(16).}: array[512, float32]
+    var buf16 {.smem, align(16).}: array[512, bfloat16]
+    let s32 = make_view_smem(addr buf32[0], make_layout((int(rows), int(cols)), (int(cols), 1)))
+    let s16 = make_view_smem(addr buf16[0], make_layout((int(rows), int(cols)), (int(cols), 1)))
+    for i in countup(lane, 512 - 1, 32):
+      buf32[i] = zero(float32)
+      buf16[i] = zero(bfloat16)
+    syncthreads()
+    var r32: tile(float32, mma.getMmaLayout(opA))
+    r32.load(s32, tvmA, lane, (0, 1), padWith = float32(-7.0))
+    let r16 = tile(bfloat16, mma.getMmaLayout(opA)).load(
+      s16, tvmUnsupported, lane, (0, 1), padWith = toBf16(float32(-7.0)))
+    for i in 0 ..< 8:
+      outp[lane * 8 + i] = r32.data[i]
+      outp[256 + lane * 8 + i] = toBf32(r16.data[i])
+
 proc checkA(got: array[256, float32]) =
   for lane in 0 ..< 32:
     let mLo = lane div 4
@@ -131,6 +153,13 @@ proc runTests() =
   engine.launchKernel<<(grid: (1, 1), blk: (32, 1))>>("swizzledBLoad", oDev, (s512, 32'i32))
   engine.copyToHostFromDevice(gotB, oDev)
   checkB(gotB, 16)
+
+  let oPad = engine.allocDevice(float32, 512)
+  var gotPad: array[512, float32]
+  engine.launchKernel<<(grid: (1, 1), blk: (32, 1))>>("fallbackPadLoad", oPad, (32'i32, 16'i32))
+  engine.copyToHostFromDevice(gotPad, oPad)
+  for i in 0 ..< 512:
+    doAssert gotPad[i] == float32(-7.0), "shared fallback load did not pad out-of-bounds reads"
 
 when isMainModule:
   runTests()

@@ -70,6 +70,35 @@ macro checkLdMatrixFragmentLayout(layoutTy: typedesc, matrices: static int): unt
       raiseAssert "ldmatrix destination fragment layout must have single outer repetitions"
   result = newStmtList()
 
+func checkLdMatrixThreadValueMap[Sh, St](layout: Layout[Sh, St], M, K: static int, matrices: static int) =
+  when layout.shape.rank() != 2:
+    raiseAssert "ldmatrix thread/value map must have a rank-2 domain: ((threads, values), repetitions)"
+  elif layout.shape[0].rank() != 2:
+    raiseAssert "ldmatrix thread/value map must group thread and value shapes"
+  else:
+    const mBlocks = M div 8
+    const kBlocks = K div 8
+    const thrCount = layout.shape[0][0].size()
+    const slotCount = layout.shape.size() div thrCount
+    if thrCount !== 32 or slotCount !== 2 * matrices:
+      raiseAssert "ldmatrix thread/value map does not cover one 32-lane fragment of " & $matrices & " matrices"
+    for lane in 0 ..< 32:
+      for slot in 0 ..< slotCount:
+        let coord = idx2crd(layout.shape, slot * thrCount + lane)
+        let pos = crd2idx(layout, coord)
+        when typeof(pos) is (int, int):
+          let (m, k) = pos
+          let word = slot div 2
+          let half = slot mod 2
+          let mBlock = word mod mBlocks
+          let kBlock = word div mBlocks
+          let expectedM = mBlock * 8 + (lane div 4)
+          let expectedK = kBlock * 8 + 2 * (lane mod 4) + half
+          if m != expectedM or k != expectedK:
+            raiseAssert "ldmatrix thread/value map does not match the canonical ldmatrix mapping"
+        else:
+          raiseAssert "ldmatrix thread/value map must target tile coordinates"
+
 proc loadImpl[T, LD, LS, Sh, St, TSh](
     dst: var Tile[T, LD], src: TensorView[T, LS],
     tvm: static ThreadValueMap[Sh, St, TSh], threadIdx: int,
@@ -107,12 +136,15 @@ proc loadImpl[T, LD, LS, Sh, St, TSh](
 proc loadMatrixImpl[T, LD, LS, Sh, St, TSh](
     dst: var Tile[T, LD], src: SharedTensorView[T, LS],
     tvm: static ThreadValueMap[Sh, St, TSh], threadIdx: int,
-    tileID: (int, int)) =
+    tileID: (int, int), padWith: T = zero(T)) =
   ## Shared-memory tile load through `SM75_U32x{1,2,4}_LDSM_N`.
+  ## Canonical single-atom tile shapes, layouts, and thread/value maps use that path, other cases use `loadImpl`.
   ##
   ## Precondition:
   ## - `threadIdx` is a warp lane index in `[0, 32)`
   ## - shared chunk starts are 16-byte aligned (base plus view offset)
+  ## - the shared source covers the complete tile subtile: staged GEMM fills full
+  ##   stages through `loadAsync` zero-fill, partial shared views are outside contract
   const M = tvm.tileShape[0]
   const K = tvm.tileShape[1]
   const mBlocks = M div 8
@@ -121,6 +153,7 @@ proc loadMatrixImpl[T, LD, LS, Sh, St, TSh](
   when M mod 8 == 0 and K mod 8 == 0 and matrices in {4, 2, 1}:
     checkLayout(typeof(src.layout), sizeof(T), allowF2 = true, requireInjective = false, "ldmatrix source")
     checkLdMatrixFragmentLayout(typeof(dst.getLayout()), matrices)
+    static: checkLdMatrixThreadValueMap(tvm.layout, M, K, matrices)
     const atom =
       when matrices == 4:
         SM75_U32x4_LDSM_N
@@ -146,17 +179,22 @@ proc loadMatrixImpl[T, LD, LS, Sh, St, TSh](
         dst.data[2 * k] = cast[bfloat16](uint16(words[k] and 0xffff'u32))
         dst.data[2 * k + 1] = cast[bfloat16](uint16(words[k] shr 16))
   else:
-    loadImpl(dst, src, tvm, threadIdx, tileID)
+    loadImpl(dst, src, tvm, threadIdx, tileID, padWith)
 
 proc loadSharedImpl[T, LD, LS, Sh, St, TSh](
     dst: var Tile[T, LD], src: SharedTensorView[T, LS],
     tvm: static ThreadValueMap[Sh, St, TSh], threadIdx: int,
-    tileID: (int, int)) =
-  ## Shared-memory tile load. CUDA 16-bit tiles use ldmatrix, other cases use `loadImpl`.
+    tileID: (int, int), padWith: T = zero(T)) =
+  ## Shared-memory tile load. CUDA 16-bit single-atom tiles with matching layouts use ldmatrix,
+  ## non-CUDA, non-16-bit, and unsupported tile shapes use `loadImpl` with `padWith`.
+  ##
+  ## Precondition:
+  ## - the shared source covers the complete tile subtile: staged GEMM fills full
+  ##   stages through `loadAsync` zero-fill, partial shared views are outside contract
   when crucibleCompileTarget == ctCuda and (T is float16 or T is bfloat16):
-    loadMatrixImpl(dst, src, tvm, threadIdx, tileID)
+    loadMatrixImpl(dst, src, tvm, threadIdx, tileID, padWith)
   else:
-    loadImpl(dst, src, tvm, threadIdx, tileID)
+    loadImpl(dst, src, tvm, threadIdx, tileID, padWith)
 
 proc store*[T, LD, LS, Sh, St, TSh](
     dst: TensorView[T, LD], src: Tile[T, LS],
@@ -246,6 +284,11 @@ template load*[T, LD, LS, Sh, St, TSh](
     dst: var Tile[T, LD], src: TensorView[T, LS],
     tvm: static ThreadValueMap[Sh, St, TSh], threadIdx: int,
     tileID: (int, int)) =
+  ## Tile load through `tvm`.
+  ##
+  ## Precondition:
+  ## - shared sources cover the complete tile subtile
+  ## - staged GEMM fills full stages through `loadAsync` zero-fill, partial shared views are outside contract
   when hasSmemTag(src):
     loadSharedImpl(dst, src, tvm, threadIdx, tileID)
   else:
@@ -255,8 +298,13 @@ template load*[T, LD, LS, Sh, St, TSh](
     dst: var Tile[T, LD], src: TensorView[T, LS],
     tvm: static ThreadValueMap[Sh, St, TSh], threadIdx: int,
     tileID: (int, int), padWith: T) =
+  ## Tile load through `tvm` with out-of-bounds reads using `padWith`.
+  ##
+  ## Precondition:
+  ## - shared sources cover the complete tile subtile
+  ## - staged GEMM fills full stages through `loadAsync` zero-fill, partial shared views are outside contract
   when hasSmemTag(src):
-    loadSharedImpl(dst, src, tvm, threadIdx, tileID)
+    loadSharedImpl(dst, src, tvm, threadIdx, tileID, padWith)
   else:
     loadImpl(dst, src, tvm, threadIdx, tileID, padWith)
 
