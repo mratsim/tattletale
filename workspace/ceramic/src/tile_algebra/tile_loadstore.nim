@@ -193,7 +193,7 @@ func collectLeaves[Sh, St, N](shapes, strides: var array[N, int], idx: var int, 
 
 proc maxCommonVector*[Sh, St](layout: Layout[Sh, St]): int =
   ## Vectorization width: the longest sequence of consecutive addresses among the layout's modes.
-  const nLeaves: int = default(Sh).flatten().rank().toInt()  # toint-allow
+  const nLeaves: int = Layout[Sh, St]().shape.flatten().rank()
   var shapes: array[nLeaves, int]
   var strides: array[nLeaves, int]
   var idx = 0

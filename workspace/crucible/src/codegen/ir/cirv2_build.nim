@@ -172,8 +172,8 @@ proc stmtsE*(stmts: seq[CirStmt], value: CirExpr): CirExpr =
 
 # Statement constructors
 
-proc varD*(name: string, typ: CirType, init: CirExpr = nil, addressSpace: AddressSpace = caThread): CirStmt =
-  CirStmt(kind: sVar, name: name, declType: typ, init: init, addressSpace: addressSpace)
+proc varD*(name: string, typ: CirType, init: CirExpr = nil, addressSpace: AddressSpace = caThread, alignment: int = 0): CirStmt =
+  CirStmt(kind: sVar, name: name, declType: typ, init: init, addressSpace: addressSpace, alignment: alignment)
 
 proc asgnS*(lhs, rhs: CirExpr): CirStmt =
   CirStmt(kind: sAsgn, lhs: lhs, rhs: rhs)

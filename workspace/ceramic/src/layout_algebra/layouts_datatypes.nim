@@ -96,8 +96,11 @@ func destructureLayout*(resultStmt: var NimNode, layoutAst: NimNode): tuple[shap
         result.shape = result.shape[^1]
       while result.strides != nil and result.strides.kind == nnkHiddenSubConv:
         result.strides = result.strides[^1]
-      doAssert result.shape != nil and result.strides != nil,
-        "destructureLayout: Layout constructor without shape/stride fields"
+      if result.shape == nil or result.strides == nil:
+        # a fieldless constructor, e.g. Layout[Sh, St](), takes its omitted
+        # shape/stride fields from the type through the ordinary field reads
+        result.shape = layoutAst.newDotExpr(ident"shape")
+        result.strides = layoutAst.newDotExpr(ident"stride")
       return
     if layoutTy.kind == nnkSym or layoutAst.kind in {nnkCall, nnkCommand} or
         inner.kind in {nnkCall, nnkCommand}:

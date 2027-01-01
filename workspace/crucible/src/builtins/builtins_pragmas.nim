@@ -17,6 +17,8 @@ template workgroup*(size: untyped): untyped {.pragma.}
   ## Workgroup size for a kernel: `{.workgroup: (X, Y, Z).}` sets the threads per threadgroup.
 
 template device*() {.pragma.}
+template cudaName*(s: string): untyped {.pragma.}
+  ## Overrides the emitted CUDA function name for a `{.builtin.}` call.
 template const_mem*(): untyped {.pragma.}
   ## Allocates a GPU-block var in read-only constant memory (`constant`/`uniform`/`__constant__`).
 

@@ -161,3 +161,11 @@ template barrier*(flags: static uint32 = CLK_LOCAL_MEM_FENCE): untyped =
 
 proc isNil*[T](p: ptr UncheckedArray[T]): bool {.inline, builtin: cbkIsNil.} =
   p == nil
+
+# ═══════════════════════════════════════════════════════════════════════
+# 4. CUDA shared address conversion
+# ═══════════════════════════════════════════════════════════════════════
+
+proc cvtaGenericToShared*[T](p: ptr T): uint32
+    {.cudaName: "__cvta_generic_to_shared", builtin.} = discard
+  ## Converts a generic shared-memory pointer to its 32-bit shared address.

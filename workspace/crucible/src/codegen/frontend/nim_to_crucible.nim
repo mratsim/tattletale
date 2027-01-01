@@ -12,6 +12,7 @@ import ../ir/cirv2_build
 import nim_type_resolvers
 import ../../builtins/builtins_catalog
 import ../../builtins/builtins_magic_catalog
+import ../../builtins/builtins_compilermagic
 import std/[macros, tables, strutils, sets]
 
 
@@ -46,6 +47,7 @@ type
     resolver: CirTypeResolver
     module: ModuleScope
     locals: LocalScope
+    allowAlignment: bool
 
 # ═══════════════════════════════════════════════════════════════════════
 #  Names and scopes
@@ -279,8 +281,14 @@ func harvestedCallee(ctx: var CirFrontend, calleeSym: NimNode): CirExpr =
     if body.isNil or isTriviaBody(body):
       raiseAssert("call to " & calleeSym.repr & " has no body to lower")
     ctx.harvestProc(calleeSym, entry.name)
-  let calleeName = if calleeBuiltin: calleeSym.strVal
-                   else: entry.name
+  let cudaName = calleeSym.getPragmaItem("cudaName")
+  let calleeName =
+    if cudaName != nil and cudaName.len >= 2:
+      cudaName[1].strVal
+    elif calleeBuiltin:
+      calleeSym.strVal
+    else:
+      entry.name
   result = sym(calleeName, entry.fnType, calleeBuiltin)
   if calleeBuiltin:
     let payload = builtinKindPayload(calleeSym)
@@ -791,25 +799,47 @@ func lowerVoidCall(ctx: var CirFrontend, n: NimNode): seq[CirStmt] =
   let args = ctx.lowerCallArgs(calleeSym, n)
   return @[callS(calleeExpr, args)]
 
-func collectAddressSpace(ctx: var CirFrontend, nameNode: NimNode): AddressSpace =
-  result = caThread
+func collectVarPragmas(nameNode: NimNode, allowAlignment: bool, targetKind: string, isCuda: bool):
+    tuple[addressSpace: AddressSpace, alignment: int] =
+  result = (addressSpace: caThread, alignment: 0)
   if nameNode.kind != nnkPragmaExpr:
     return
-  var seen = false
+  var seenSpace = false
+  var seenAlignment = false
   template setSpace(spc: AddressSpace) =
-    if seen:
+    if seenSpace:
       raiseAssert("multiple address-addressSpace pragmas on one local")
-    seen = true
-    result = spc
+    seenSpace = true
+    result.addressSpace = spc
   for p in nameNode[1]:
-    case p.strVal.toLowerAscii
+    var pragmaName = ""
+    if p.kind in {nnkIdent, nnkSym}:
+      pragmaName = p.strVal.toLowerAscii
+    elif p.kind in {nnkCall, nnkExprColonExpr} and p.len >= 1 and
+        p[0].kind in {nnkIdent, nnkSym}:
+      pragmaName = p[0].strVal.toLowerAscii
+    case pragmaName
     of "smem": setSpace(caThreadgroup)
     of "const_mem": setSpace(caConstant)
     of "rmem": setSpace(caThread)
     of "noinit", "inject", "gensym":
       discard
+    of "align":
+      if not allowAlignment:
+        raiseAssert("unexpected pragma " & p.repr & " on a " & targetKind)
+      if not isCuda:
+        raiseAssert("align pragma on a " & targetKind & " is only supported for CUDA")
+      if seenAlignment:
+        raiseAssert("multiple align pragmas on one " & targetKind)
+      if p.kind != nnkCall or p.len != 2:
+        raiseAssert("align pragma on a " & targetKind & " requires the align(N) form")
+      seenAlignment = true
+      result.alignment = int(p[1].intVal)
     else:
       raiseAssert("unexpected pragma " & p.repr & " on a local declaration")
+
+func collectAddressSpace(nameNode: NimNode): AddressSpace =
+  collectVarPragmas(nameNode, false, "module-level variable", false).addressSpace
 
 func lowerForStmt(ctx: var CirFrontend, n: NimNode): seq[CirStmt]
 func lowerAsmStmt(ctx: var CirFrontend, n: NimNode): seq[CirStmt]
@@ -831,7 +861,8 @@ func lowerStmt(ctx: var CirFrontend, n: NimNode): seq[CirStmt] =
       let initNode = defs[^1]
       for j in 0 ..< defs.len - 2:
         let nameNode = defs[j]
-        let spc = ctx.collectAddressSpace(nameNode)
+        let pragmas = collectVarPragmas(nameNode, true, "local declaration", ctx.allowAlignment)
+        let spc = pragmas.addressSpace
         let nimName = if nameNode.kind == nnkPragmaExpr: nameNode[0].strVal
                       else: nameNode.strVal
         var typ: CirType = nil
@@ -860,9 +891,9 @@ func lowerStmt(ctx: var CirFrontend, n: NimNode): seq[CirStmt] =
                         else: nameNode.repr
         ctx.declareLocal(lookupKey, sym(cirName, typ), spc)
         if value.isNil:
-          result.add(varD(cirName, typ, nil, spc))
+          result.add(varD(cirName, typ, nil, spc, pragmas.alignment))
         else:
-          result.add(varD(cirName, typ, value, spc))
+          result.add(varD(cirName, typ, value, spc, pragmas.alignment))
   of nnkConstSection:
     # a const section emits no runtime code: the resolver registers the value's struct types
     for defs in n:
@@ -1270,7 +1301,7 @@ proc update*(frontend: var CirFrontend, item: NimNode) =
       let nameN = def[0]
       let bareName = if nameN.kind == nnkPragmaExpr: nameN[0] else: nameN
       let name = bareName.repr
-      let addressSpace = frontend.collectAddressSpace(nameN)
+      let addressSpace = collectAddressSpace(nameN)
       if addressSpace != caConstant:
         raiseAssert("module-level variable " & name & " needs {.const_mem.}, got " & $addressSpace)
       let valN = def[2]
@@ -1309,6 +1340,7 @@ proc lowerNimAst*(ctx: var CirFrontend, procdef: NimNode): string =
 
 proc lowerCirv2*(bodyIn: NimNode): CirModule =
   var ctx = CirFrontend.init()
+  ctx.allowAlignment = crucibleCompileTarget == ctCuda
   var body = bodyIn
   if body.kind == nnkStmtListExpr and body.len == 1:
     # typed evaluator wraps a single-expression body in a one-child list

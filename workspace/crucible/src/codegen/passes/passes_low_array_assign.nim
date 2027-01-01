@@ -65,7 +65,7 @@ proc decomposeArrayAssignStmts(body: var seq[CirStmt], tmpCount: var int) =
         if s.init.kind == eCall:
           raiseAssert("array declaration binds a call result, C-family targets" &
             " cannot take the address of a call result; bind the call to a local first")
-        lowered.add varD(s.name, s.declType, nil, s.addressSpace)
+        lowered.add varD(s.name, s.declType, nil, s.addressSpace, s.alignment)
         lowered.add memcpyAssign(sym(s.name, s.declType), s.init, s.declType)
       else:
         lowered.add s

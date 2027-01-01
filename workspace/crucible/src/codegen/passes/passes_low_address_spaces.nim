@@ -560,7 +560,7 @@ proc rewriteAsgn(s: CirStmt, r: var BodyRewrite, blockId: int, outSeq: var seq[C
               if st.kind == asArrayElem:
                 raiseAssert("address-space reassignment of an array element in '" & rootSource & "' is unsupported; an array holds one element address space")
             let fresh = r.binder.claimTempName(rootSource)
-            let newVar = varD(fresh, newRootT, nil, decl.addressSpace)
+            let newVar = varD(fresh, newRootT, nil, decl.addressSpace, decl.alignment)
             outSeq.add newVar
             emitAggregateCopies(outSeq, sym(rootActive, curRootT), sym(fresh, newRootT), curRootT, newRootT, steps, 0)
             let lhsRoot = exprRootSym(s.lhs)
@@ -616,7 +616,7 @@ proc rewriteAsgn(s: CirStmt, r: var BodyRewrite, blockId: int, outSeq: var seq[C
         raiseAssert("conflicting address-space reassignment of '" & origName & "' in a nested block; assign one address space in the declaration block")
       raiseAssert("address-space reassignment of '" & origName & "' inside a nested block is unsupported; assign in the declaration block")
     let fresh = r.binder.claimTempName(origName)
-    let newVar = varD(fresh, rhsT, s.rhs, decl.addressSpace)
+    let newVar = varD(fresh, rhsT, s.rhs, decl.addressSpace, decl.alignment)
     r.env[fresh] = rhsT
     r.vars[fresh] = newVar
     r.declBlock[fresh] = blockId
