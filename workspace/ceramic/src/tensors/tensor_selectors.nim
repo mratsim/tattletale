@@ -14,6 +14,7 @@ import std/macros
 import workspace/macroutils
 import workspace/ceramic/src/int_tuples
 import ./tensor_datatypes
+import workspace/crucible/src/builtins/builtins_pragmas
 
 
 proc pop(tree: var NimNode): NimNode {.compileTime.} =
@@ -21,6 +22,18 @@ proc pop(tree: var NimNode): NimNode {.compileTime.} =
   tree.del(tree.len-1)
 
 {.experimental: "callOperator".}
+
+macro hasSmemTag*(a: typed): untyped =
+  ## Returns a compile-time boolean, true when `a` has the `smem` scope tag.
+  ##
+  ## Query a symbol for the `smem` pragma on the symbol and its type.
+  ## Query any other expression for the `smem` pragma on `typeof(a)`.
+  if a.kind == nnkSym:
+    result = quote do:
+      hasCustomPragma(`a`, smem) or hasCustomPragma(typeof(`a`), smem)
+  else:
+    result = quote do:
+      hasCustomPragma(typeof(`a`), smem)
 
 # ═════════════════════════════════════════════════════════════════════════
 #  `()` — dual dispatch: all-int → element, `_` or `a ..< b` → sub-View
@@ -32,7 +45,10 @@ template tensorSubViewImpl(t: AnyTensor, coords: varargs[untyped]): untyped =
   # and we argue that it's easier for compilers, especially shader compilers that might not be as tuned as LLVM,
   # to do constant folding and common subexpression elimination on an integer expression
   # than through temporaries especially if wrapped in block expressions.
-  make_view(addr t.data[0], slice(t.getLayout(), varargs_to_par(coords)), crd2idx(t.getLayout(), varargs_to_par(coords), t.getOffset()))
+  when hasSmemTag(t):
+    make_view_smem(addr t.data[0], slice(t.getLayout(), varargs_to_par(coords)), crd2idx(t.getLayout(), varargs_to_par(coords), t.getOffset()))
+  else:
+    make_view(addr t.data[0], slice(t.getLayout(), varargs_to_par(coords)), crd2idx(t.getLayout(), varargs_to_par(coords), t.getOffset()))
 
 template `()`*(t: TensorOwned; args: varargs[untyped]): untyped =
   when isSubview(args):

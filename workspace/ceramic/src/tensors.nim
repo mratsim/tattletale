@@ -12,7 +12,8 @@
 ## | Symbols                                                               |
 ## | --------------------------------------------------------------------- |
 ## | `TensorOwned`, `TensorView`, `AnyTensor`                              |
-## | `make_tensor`, `make_tensor_like`, `make_view`, `view`                |
+## | `SharedTensorView`, `hasSmemTag`                                      |
+## | `make_tensor`, `make_tensor_like`, `make_view`, `make_view_smem`, `view` |
 ## | `layout`, `shape`, `stride`, `rank`, `size`, `cosize`                 |
 ## | `()`, `[]`, `[]=`, `slice`, `displace`                                |
 ## | `logical_divide`                                                      |

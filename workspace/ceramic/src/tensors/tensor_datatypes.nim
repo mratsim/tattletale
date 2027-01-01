@@ -8,6 +8,7 @@
 import workspace/ceramic/src/layout_algebra
 import workspace/ceramic/src/layout_algebra/layouts
 import workspace/ceramic/src/int_tuples
+import workspace/crucible/src/builtins/builtins_pragmas
 
 # ═════════════════════════════════════════════════════════════════════════
 #  TensorOwned / TensorView
@@ -23,6 +24,10 @@ type
     data*: ptr UncheckedArray[T]
     offset*: int  ## Element origin. F2-strided layouts combine it with XOR, integer layouts combine it with addition.
     layout*: L
+
+  SharedTensorView*[T; L: Layout] {.smem.} = TensorView[T, L]
+    ## Shared-memory view alias, type-identical to `TensorView[T, L]`.
+    ## The `smem` custom pragma is the compile-time tag queried by `hasSmemTag`.
 
 type AnyTensor*[T; L: Layout] = TensorView[T, L] or TensorOwned[T, L]
 
@@ -61,6 +66,10 @@ func make_tensor_like*[NewT](t: TensorOwned, _: typedesc[NewT]): auto {.inline.}
 
 template make_view*[T, L](pD: ptr UncheckedArray[T] or ptr T, l: L, elementOffset: int = 0): TensorView[T, L] =
   TensorView[T, L](data: cast[ptr UncheckedArray[T]](pD), offset: elementOffset, layout: l)
+
+template make_view_smem*[T, L](pD: ptr UncheckedArray[T] or ptr T, l: L, elementOffset: int = 0): SharedTensorView[T, L] =
+  ## Build a `SharedTensorView` for shared storage at `pD`, with `l` and optional element offset.
+  SharedTensorView[T, L](data: cast[ptr UncheckedArray[T]](pD), offset: elementOffset, layout: l)
 
 template make_view*[T](data: ptr UncheckedArray[T] or ptr T;
                        shape: IntOrIntTuple;
@@ -116,7 +125,7 @@ func getOriginPtr*[T, L](t: TensorOwned[T, L]): ptr UncheckedArray[T] {.inline.}
   cast[ptr UncheckedArray[T]](addr t.data[0])
 
 template getLayout*[T, Sh, St](t: TensorOwned[T, Layout[Sh, St]]): Layout[Sh, St] =
-  make_layout(default(Sh), default(St))
+  Layout[Sh, St]()
 template getLayout*(tv: TensorView): untyped = tv.layout
 
 # ═════════════════════════════════════════════════════════════════════════
@@ -128,12 +137,12 @@ func view*[T, L](t: TensorOwned[T, L]): TensorView[T, L] {.inline.} =
 
 template shape*[T, Sh, St](t: TensorOwned[T, Layout[Sh, St]]): untyped =
   ## All-static Sh is the shape value, no Layout build needed.
-  default(Sh)
+  Layout[Sh, St]().shape
 template shape*(tv: TensorView): untyped = tv.layout.shape
 
 template stride*[T, Sh, St](t: TensorOwned[T, Layout[Sh, St]]): untyped =
   ## All-static St is the stride value, no Layout build needed.
-  default(St)
+  Layout[Sh, St]().stride
 template stride*(tv: TensorView): untyped = tv.layout.stride
 
 template rank*(t: TensorOwned): untyped =
