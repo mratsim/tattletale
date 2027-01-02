@@ -14,6 +14,7 @@
 
 import workspace/crucible
 import workspace/ceramic/src/layout_algebra
+import workspace/ceramic/src/tensors
 import workspace/ceramic/src/tile_algebra
 import workspace/ceramic/src/pipeline
 import workspace/ceramic/src/kernels/k_layout_gemm
@@ -67,9 +68,26 @@ proc gemm_direct(mma: static TiledMma, D: distinct TensorView, alpha: float32, A
           rD[i] += beta * rC[i]
       D.store(rD, tvmC, laneID, (wM, wN))
 
+proc stageTileSync[T, LDS, LGS](dst: SharedTensorView[T, LDS], src: TensorView[T, LGS], rowStart, colStart, threadIdx, numThreads: int) =
+  ## Copy a padded tile from `src` at `(rowStart, colStart)` into `dst`.
+  ## Out-of-bounds source reads zero-fill.
+  let
+    rows = dst.layout.shape[0]
+    cols = dst.layout.shape[1]
+  for i in countup(threadIdx, rows * cols - 1, numThreads):
+    let
+      r = i div cols
+      c = i mod cols
+      row = rowStart + r
+      col = colStart + c
+    if row < src.shape[0] and col < src.shape[1]:
+      dst[r, c] = src[row, col]
+    else:
+      dst[r, c] = zero(T)
+
 proc gemm_pipelined(mma: static TiledMma, D: distinct TensorView,
-                alpha: float32, A, B: distinct TensorView,
-                beta: float32, C: distinct TensorView) =
+                     alpha: float32, A, B: distinct TensorView,
+                     beta: float32, C: distinct TensorView) =
   ## D = alpha·A·B + beta·C over ring-buffered shared block stages.
   ##
   ## Args:
@@ -77,6 +95,11 @@ proc gemm_pipelined(mma: static TiledMma, D: distinct TensorView,
   ##   - D: destination view with fp32, f16 or bf16 elements
   ##   - C: addend view with fp32, f16 or bf16 elements
   ##   - A, B: matching 16-bit bf16 or f16 operands
+  ##
+  ## A and B source views accept runtime strides.
+  ## B with K-contiguous stride 1 uses (Nb, Kb) stages and normal ldmatrix loads.
+  ## B with MN-major stride 1 uses transposed (Kb, Nb) stages and transposed ldmatrix loads.
+  ## Source views outside the 16-byte chunk contract stage synchronously.
   ##
   ## Power-of-two (Mb, Nb, Kb) stages use F2-swizzled layouts, other stage shapes use LayoutRight.
   ##
@@ -107,20 +130,61 @@ proc gemm_pipelined(mma: static TiledMma, D: distinct TensorView,
     cLayout = mma.getMmaLayout(opC)
     chunkElems = 16 div sizeof(mma.TA)
     stageKbF2 = Kb > 0 and ((Kb and (Kb - 1)) == 0) and (Kb mod chunkElems == 0)
-    stageSwizzle = if Kb > chunkElems: Kb + chunkElems else: Kb
+    kSwizzle = if Kb > chunkElems: Kb + chunkElems else: Kb
+    nSwizzle = if Nb > chunkElems: Nb + chunkElems else: Nb
     aStageLayout =
       when stageKbF2 and Mb > 0 and ((Mb and (Mb - 1)) == 0):
-        make_layout((Mb, Kb), (F2[stageSwizzle](), F2[1]()))
+        make_layout((Mb, Kb), (F2[kSwizzle](), F2[1]()))
       else:
         make_layout((Mb, Kb), LayoutRight)
-    bStageLayout =
+    bKStageLayout =
       when stageKbF2 and Nb > 0 and ((Nb and (Nb - 1)) == 0):
-        make_layout((Nb, Kb), (F2[stageSwizzle](), F2[1]()))
+        make_layout((Nb, Kb), (F2[kSwizzle](), F2[1]()))
       else:
         make_layout((Nb, Kb), LayoutRight)
+    bNStageLayout =
+      when stageKbF2 and Nb > 0 and ((Nb and (Nb - 1)) == 0) and (Nb mod chunkElems == 0):
+        make_layout((Kb, Nb), (F2[nSwizzle](), F2[1]()))
+      else:
+        make_layout((Kb, Nb), LayoutRight)
 
   var aBuf {.smem, align(16).}: array[mma.buffering * Mb * Kb, A.T]
   var bBuf {.smem, align(16).}: array[mma.buffering * Nb * Kb, B.T]
+
+  when not (typeof(A.stride[1]) is Int):
+    let aSrc = make_view(A, (A.shape[0], A.shape[1]), (A.stride[0], 1))
+    let aChunkStaged = A.stride[1] === 1 and
+      (A.shape[1] mod chunkElems) === 0 and
+      (A.stride[0] mod chunkElems) === 0 and
+      A.offset mod chunkElems == 0 and
+      (cast[uint64](addr A.data[0]) and 15'u64) == 0'u64
+
+  when typeof(B.stride[1]) is Int:
+    when B.stride[1] === 1:
+      discard
+    else:
+      when B.stride[0] === 1:
+        let bSrcN = make_view(B, (B.shape[1], B.shape[0]), (B.stride[1], 1))
+        let bNChunkStaged = (B.shape[0] mod chunkElems) === 0 and
+          (B.stride[1] mod chunkElems) === 0 and
+          B.offset mod chunkElems == 0 and
+          (cast[uint64](addr B.data[0]) and 15'u64) == 0'u64
+      else:
+        discard
+  else:
+    let
+      bSrcK = make_view(B, (B.shape[0], B.shape[1]), (B.stride[0], 1))
+      bSrcN = make_view(B, (B.shape[1], B.shape[0]), (B.stride[1], 1))
+      bKChunkStaged = B.stride[1] === 1 and
+        (B.shape[1] mod chunkElems) === 0 and
+        (B.stride[0] mod chunkElems) === 0 and
+        B.offset mod chunkElems == 0 and
+        (cast[uint64](addr B.data[0]) and 15'u64) == 0'u64
+      bNChunkStaged = B.stride[0] === 1 and
+        (B.shape[0] mod chunkElems) === 0 and
+        (B.stride[1] mod chunkElems) === 0 and
+        B.offset mod chunkElems == 0 and
+        (cast[uint64](addr B.data[0]) and 15'u64) == 0'u64
 
   let cGeom = D.tileWith((Mb, Nb))
   let aGeom = A.tileWith((Mb, Kb))
@@ -144,16 +208,70 @@ proc gemm_pipelined(mma: static TiledMma, D: distinct TensorView,
           rD.fillWith(zero(float32))
         fetch:
           let aStage = make_view_smem(addr aBuf[0], aStageLayout, slot * Mb * Kb)
-          let bStage = make_view_smem(addr bBuf[0], bStageLayout, slot * Nb * Kb)
-          loadAsync(aStage, A, (m, k), thrID, ctaThreads)
-          loadAsync(bStage, B, (n, k), thrID, ctaThreads)
+          when typeof(A.stride[1]) is Int:
+            when A.stride[1] === 1:
+              loadAsync(aStage, A, (m, k), thrID, ctaThreads)
+            else:
+              stageTileSync(aStage, A, m * Mb, k * Kb, thrID, ctaThreads)
+          else:
+            if aChunkStaged:
+              loadAsync(aStage, aSrc, (m, k), thrID, ctaThreads)
+            else:
+              stageTileSync(aStage, A, m * Mb, k * Kb, thrID, ctaThreads)
+          when typeof(B.stride[1]) is Int:
+            when B.stride[1] === 1:
+              let bStage = make_view_smem(addr bBuf[0], bKStageLayout, slot * Nb * Kb)
+              loadAsync(bStage, B, (n, k), thrID, ctaThreads)
+            elif B.stride[0] === 1:
+              let bStage = make_view_smem(addr bBuf[0], bNStageLayout, slot * Kb * Nb)
+              if bNChunkStaged:
+                loadAsync(bStage, bSrcN, (k, n), thrID, ctaThreads)
+              else:
+                stageTileSync(bStage, bSrcN, k * Kb, n * Nb, thrID, ctaThreads)
+            else:
+              let bStage = make_view_smem(addr bBuf[0], bKStageLayout, slot * Nb * Kb)
+              stageTileSync(bStage, B, n * Nb, k * Kb, thrID, ctaThreads)
+          else:
+            if B.stride[1] === 1:
+              let bStage = make_view_smem(addr bBuf[0], bKStageLayout, slot * Nb * Kb)
+              if bKChunkStaged:
+                loadAsync(bStage, bSrcK, (n, k), thrID, ctaThreads)
+              else:
+                stageTileSync(bStage, bSrcK, n * Nb, k * Kb, thrID, ctaThreads)
+            elif B.stride[0] === 1:
+              let bStage = make_view_smem(addr bBuf[0], bNStageLayout, slot * Kb * Nb)
+              if bNChunkStaged:
+                loadAsync(bStage, bSrcN, (k, n), thrID, ctaThreads)
+              else:
+                stageTileSync(bStage, bSrcN, k * Kb, n * Nb, thrID, ctaThreads)
+            else:
+              let bStage = make_view_smem(addr bBuf[0], bKStageLayout, slot * Nb * Kb)
+              stageTileSync(bStage, B, n * Nb, k * Kb, thrID, ctaThreads)
         loop:
           let aStage = make_view_smem(addr aBuf[0], aStageLayout, slot * Mb * Kb)
-          let bStage = make_view_smem(addr bBuf[0], bStageLayout, slot * Nb * Kb)
           var rA: tile(A.T, aLayout)
           var rB: tile(B.T, bLayout)
           rA.load(aStage, tvmA, lane, (wr, 0))
-          rB.load(bStage, tvmB, lane, (wc, 0))
+          when typeof(B.stride[1]) is Int:
+            when B.stride[1] === 1:
+              let bStage = make_view_smem(addr bBuf[0], bKStageLayout, slot * Nb * Kb)
+              rB.load(bStage, tvmB, lane, (wc, 0))
+            elif B.stride[0] === 1:
+              let bStage = make_view_smem(addr bBuf[0], bNStageLayout, slot * Kb * Nb)
+              rB.load(bStage.transpose(0, 1), tvmB, lane, (wc, 0))
+            else:
+              let bStage = make_view_smem(addr bBuf[0], bKStageLayout, slot * Nb * Kb)
+              rB.load(bStage, tvmB, lane, (wc, 0))
+          else:
+            if B.stride[1] === 1:
+              let bStage = make_view_smem(addr bBuf[0], bKStageLayout, slot * Nb * Kb)
+              rB.load(bStage, tvmB, lane, (wc, 0))
+            elif B.stride[0] === 1:
+              let bStage = make_view_smem(addr bBuf[0], bNStageLayout, slot * Kb * Nb)
+              rB.load(bStage.transpose(0, 1), tvmB, lane, (wc, 0))
+            else:
+              let bStage = make_view_smem(addr bBuf[0], bKStageLayout, slot * Nb * Kb)
+              rB.load(bStage, tvmB, lane, (wc, 0))
           mma.atom.gemm_tile(rD, rA, rB, rD)
         epilogue:
           if alpha != 1.0'f32:
