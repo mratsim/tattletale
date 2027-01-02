@@ -309,6 +309,7 @@ proc runTests() =
   checkPlain(engine, "ring4", 4, 1, 6, 32)
   checkPlain(engine, "ring4", 4, 0, 0, 32)
   checkSwizzled(engine, "ringSwizzled", 3, 0, 5, 32)
+  checkSwizzled(engine, "ringSwizzled", 3, 0, 5, 64)
   checkSwizzled(engine, "ringSwizzled", 3, 0, 2, 32)
   checkSwizzled(engine, "ringSwizzled", 3, 0, 0, 32)
 
