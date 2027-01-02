@@ -347,6 +347,7 @@ proc storeVectorized[T, LD, LS, Sh, St, TSh](
     else:
       0
   var packed = false
+  # TODO(#235): derive vector width from layout algebra (maxCommonVector/common domain).
   if inBounds and colStride === 1:
     let wordOrigin = dstReg.getOriginPtr()
     if (cast[uint64](wordOrigin) and 3'u64) == 0'u64:
