@@ -1,6 +1,6 @@
 ## CUDA: packed fp16/bf16 pair conversion builtins on device
 ##
-## Test that `float32x2ToFp16x2` and `float32x2ToBf16x2` pack `lo` low and `hi` high through the CUDA pair intrinsics.
+## Test that `packFloat32x2ToFp16x2` and `packFloat32x2ToBf16x2` pack `lo` low and `hi` high through the CUDA pair intrinsics.
 ##
 ## Run:
 ##   nim c -r --hints:off --warnings:off --outdir=build/tests \
@@ -14,8 +14,8 @@ const packedConvertCuda = cuda:
       f16Out, bf16Out: ptr UncheckedArray[uint32],
       lo, hi: ptr UncheckedArray[float32]) {.global.} =
     let k = int(thread_position_in_grid.x)
-    f16Out[k] = float32x2ToFp16x2(lo[k], hi[k])
-    bf16Out[k] = float32x2ToBf16x2(lo[k], hi[k])
+    f16Out[k] = packFloat32x2ToFp16x2(lo[k], hi[k])
+    bf16Out[k] = packFloat32x2ToBf16x2(lo[k], hi[k])
 
 proc runTest() =
   var engine = newEngine(runCuda)

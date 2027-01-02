@@ -76,7 +76,7 @@ func toFp32*(x: float16): float32 {.builtin.} =
     return cast[float32](sign or (uint32(103 + k) shl 23) or man)
   return cast[float32](sign or (uint32(exp16 + 112) shl 23) or (man16 shl 13))
 
-func float32x2ToFp16x2*(lo, hi: float32): uint32 {.builtin.} =
+func packFloat32x2ToFp16x2*(lo, hi: float32): uint32 {.builtin.} =
   ## - Returns: two fp16 values packed in one 32-bit word, `lo` in the low 16 bits
   uint32(cast[uint16](toFp16(lo))) or (uint32(cast[uint16](toFp16(hi))) shl 16)
 
@@ -95,7 +95,7 @@ func toBf32*(x: bfloat16): float32 {.builtin.} =
   ## - Returns: the fp32 value of `x`, exact widening
   cast[float32](uint32(cast[uint16](x)) shl 16)
 
-func float32x2ToBf16x2*(lo, hi: float32): uint32 {.builtin.} =
+func packFloat32x2ToBf16x2*(lo, hi: float32): uint32 {.builtin.} =
   ## - Returns: two bf16 values packed in one 32-bit word, `lo` in the low 16 bits
   uint32(cast[uint16](toBf16(lo))) or (uint32(cast[uint16](toBf16(hi))) shl 16)
 
