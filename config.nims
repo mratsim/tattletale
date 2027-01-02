@@ -536,7 +536,7 @@ task test_ceramic, "Test workspace/ceramic":
     # holds known compiler-bug repros and its files carry no test_ / t_
     # prefix anyway. Manual kernels tests (m_*) need -d:metal, run directly.
     for d in ["int_tuples", "kernels/copy_fill", "layout",
-              "layout_algebra", "tensor"]:
+              "layout_algebra", "pipeline", "tensor"]:
       for cmd in getTestCommands("workspace/ceramic/tests/" & d):
         runCmd(cmd)
 
