@@ -78,6 +78,8 @@ proc gemm_pipelined(mma: static TiledMma, D: distinct TensorView,
   ##   - C: addend view with fp32, f16 or bf16 elements
   ##   - A, B: matching 16-bit bf16 or f16 operands
   ##
+  ## Power-of-two (Mb, Nb, Kb) stages use F2-swizzled layouts, other stage shapes use LayoutRight.
+  ##
   ## beta = 0 skips the C read, D may hold uninitialized memory.
   static:
     if mma.Kw != 1:
@@ -103,8 +105,19 @@ proc gemm_pipelined(mma: static TiledMma, D: distinct TensorView,
     aLayout = mma.getMmaLayout(opA)
     bLayout = mma.getMmaLayout(opB)
     cLayout = mma.getMmaLayout(opC)
-    aStageLayout = make_layout((Mb, Kb), LayoutRight)
-    bStageLayout = make_layout((Nb, Kb), LayoutRight)
+    chunkElems = 16 div sizeof(mma.TA)
+    stageKbF2 = Kb > 0 and ((Kb and (Kb - 1)) == 0) and (Kb mod chunkElems == 0)
+    stageSwizzle = if Kb > chunkElems: Kb + chunkElems else: Kb
+    aStageLayout =
+      when stageKbF2 and Mb > 0 and ((Mb and (Mb - 1)) == 0):
+        make_layout((Mb, Kb), (F2[stageSwizzle](), F2[1]()))
+      else:
+        make_layout((Mb, Kb), LayoutRight)
+    bStageLayout =
+      when stageKbF2 and Nb > 0 and ((Nb and (Nb - 1)) == 0):
+        make_layout((Nb, Kb), (F2[stageSwizzle](), F2[1]()))
+      else:
+        make_layout((Nb, Kb), LayoutRight)
 
   var aBuf {.smem, align(16).}: array[mma.buffering * Mb * Kb, A.T]
   var bBuf {.smem, align(16).}: array[mma.buffering * Nb * Kb, B.T]
