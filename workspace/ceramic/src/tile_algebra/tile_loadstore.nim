@@ -173,10 +173,13 @@ proc loadMatrixImpl[T, LD, LS, Sh, St, TSh](
   ## Shared-memory tile load through SM75 ldmatrix atoms normal or transposed.
   ## The source contiguous axis and the fragment thread/value map select
   ## `SM75_U32x{1,2,4}_LDSM_N` or `SM75_U16x{2,4,8}_LDSM_T`.
-  ## Canonical single-atom tile shapes, layouts, and thread/value maps use that path, other cases use `loadImpl`.
+  ## Single-atom per-warp tiles with `(M div 8) * (K div 8)` in `{1, 2, 4}` use ldmatrix,
+  ## other per-warp tile shapes, including multi-atom tiles, fall back to `loadImpl`.
   ##
   ## Precondition:
-  ## - `threadIdx` is a warp lane index in `[0, 32)`
+  ## - `threadIdx` is the calling warp's lane index in `[0, 32)`
+  ## - `tileID` is the per-warp tile coordinate in the source tile grid, `(wr, wc)`
+  ##   for a warp loading from a CTA block stage
   ## - shared chunk starts are 16-byte aligned (base plus view offset)
   ## - the shared source covers the complete tile subtile: staged GEMM fills full
   ##   stages through `loadAsync` zero-fill, partial shared views are outside contract
@@ -235,8 +238,8 @@ proc loadSharedImpl[T, LD, LS, Sh, St, TSh](
     dst: var Tile[T, LD], src: SharedTensorView[T, LS],
     tvm: static ThreadValueMap[Sh, St, TSh], threadIdx: int,
     tileID: (int, int), padWith: T = zero(T)) =
-  ## Shared-memory tile load. CUDA 16-bit single-atom tiles with matching layouts use ldmatrix,
-  ## non-CUDA, non-16-bit, and unsupported tile shapes use `loadImpl` with `padWith`.
+  ## Shared-memory tile load. CUDA 16-bit single-atom per-warp tiles with matching layouts use ldmatrix,
+  ## non-CUDA, non-16-bit, and unsupported per-warp tile shapes use `loadImpl` with `padWith`.
   ##
   ## Precondition:
   ## - the shared source covers the complete tile subtile: staged GEMM fills full
