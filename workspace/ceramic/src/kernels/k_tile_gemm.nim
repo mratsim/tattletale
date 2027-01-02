@@ -7,22 +7,20 @@
 
 ## Tiled matmul on the tile algebra, one warp per (MT, NT) tile over a CTA block tile (Mb, Nb).
 ##
-## - `matmul`: D = A·B
-## - `gemm`: D = alpha·A·B + beta·C, beta = 0 skips the C read
+## - `gemm` / `matmul`: public dispatch to `gemm_pipelined` (CUDA 16-bit) or `gemm_direct`
+## - `gemm_direct` / `gemm_pipelined`: private global-loading and staged shared-memory implementations
 ## - a (Mw, Nw) warp grid owns the (Mb, Nb) block tile, warp-local loads use the lane index
-## - per-lane operand register tiles load through the atom's thread->value map
-## - ragged edge tiles go through paddedLoad / guardedStore, interior tiles take the unchecked flat path
+## - `mma.buffering` is the ring depth in 2..4 for the staged path
 
+import workspace/crucible
+import workspace/ceramic/src/layout_algebra
 import workspace/ceramic/src/tile_algebra
+import workspace/ceramic/src/pipeline
 import workspace/ceramic/src/kernels/k_layout_gemm
 import workspace/ceramic/src/kernels/k_layout_fillwith_gpu
 
-# ═══════════════════════════════════════════════════════════════
-#  Tile-level matmul
-# ═══════════════════════════════════════════════════════════════
-
-proc gemm*(mma: static TiledMma, D: distinct TensorView, alpha: float32, A, B: distinct TensorView, beta: float32, C: distinct TensorView) =
-  ## D = alpha·A·B + beta·C.
+proc gemm_direct(mma: static TiledMma, D: distinct TensorView, alpha: float32, A, B: distinct TensorView, beta: float32, C: distinct TensorView) =
+  ## D = alpha·A·B + beta·C over the global-loading tile loop.
   ##
   ## Args:
   ##   - mma: the tile schedule, each warp covers one (MT, NT) D tile in the CTA block tile (Mb, Nb)
@@ -69,6 +67,107 @@ proc gemm*(mma: static TiledMma, D: distinct TensorView, alpha: float32, A, B: d
           rD[i] += beta * rC[i]
       D.store(rD, tvmC, laneID, (wM, wN))
 
+proc gemm_pipelined(mma: static TiledMma, D: distinct TensorView,
+                alpha: float32, A, B: distinct TensorView,
+                beta: float32, C: distinct TensorView) =
+  ## D = alpha·A·B + beta·C over ring-buffered shared block stages.
+  ##
+  ## Args:
+  ##   - mma: the tile schedule, each warp covers one (MT, NT) D tile in the CTA block tile (Mb, Nb), buffering is the ring depth in 2..4
+  ##   - D, C: fp32 destination and addend views
+  ##   - A, B: matching 16-bit bf16 or f16 operands
+  ##
+  ## beta = 0 skips the C read, D may hold uninitialized memory.
+  static:
+    if mma.Kw != 1:
+      raiseAssert "gemm_pipelined: K-warp splitting is unsupported, Kw must be 1"
+    if not (mma.TAcc is float32):
+      raiseAssert "gemm_pipelined: fp32 accumulation is required"
+    if not (mma.TA is float16 or mma.TA is bfloat16) or not (mma.TA is mma.TB):
+      raiseAssert "gemm_pipelined: matching 16-bit bf16 or f16 A and B operands are required"
+    if not (D.T is float32) or not (C.T is float32):
+      raiseAssert "gemm_pipelined: fp32 D and C views are required"
+    if not (A.T is mma.TA) or not (B.T is mma.TB):
+      raiseAssert "gemm_pipelined: A and B element types must match the mma operands"
+
+  const
+    Mb = mma.Mb
+    Nb = mma.Nb
+    Kb = mma.Kb
+    tvmA = mma.getThreadValueMap(opA)
+    tvmB = mma.getThreadValueMap(opB)
+    tvmC = mma.getThreadValueMap(opC)
+    aLayout = mma.getMmaLayout(opA)
+    bLayout = mma.getMmaLayout(opB)
+    cLayout = mma.getMmaLayout(opC)
+    aStageLayout = make_layout((Mb, Kb), LayoutRight)
+    bStageLayout = make_layout((Nb, Kb), LayoutRight)
+
+  var aBuf {.smem, align(16).}: array[mma.buffering * Mb * Kb, A.T]
+  var bBuf {.smem, align(16).}: array[mma.buffering * Nb * Kb, B.T]
+
+  let cGeom = D.tileWith((Mb, Nb))
+  let aGeom = A.tileWith((Mb, Kb))
+  let cGrid = cGeom.getTileGrid()
+  let (_, kTiles) = aGeom.getTileGrid()
+  let thrID = getLocalThreadID()
+  let lane = thrID mod getLaneWidth()
+  let ctaThreads = getLaneWidth() * mma.Mw * mma.Nw
+  let (wr, wc) = mma.getWarpCoord(thrID)
+
+  if thrID < ctaThreads:
+    let
+      cSize = cGrid.size()
+      gridStride = getGridSize()
+    for tileID in countup(cGrid.getLocalTileID(), cSize - 1, gridStride):
+      let (m, n) = idx2crd(cGrid, tileID)
+      let (wM, wN) = (m * mma.Mw + wr, n * mma.Nw + wc)
+      pipelined(slot, k in 0 ..< kTiles, stages = mma.buffering):
+        prologue:
+          var rD: tile(D.T, cLayout)
+          rD.fillWith(zero(D.T))
+        fetch:
+          let aStage = make_view_smem(addr aBuf[0], aStageLayout, slot * Mb * Kb)
+          let bStage = make_view_smem(addr bBuf[0], bStageLayout, slot * Nb * Kb)
+          loadAsync(aStage, A, (m, k), thrID, ctaThreads)
+          loadAsync(bStage, B, (n, k), thrID, ctaThreads)
+        loop:
+          let aStage = make_view_smem(addr aBuf[0], aStageLayout, slot * Mb * Kb)
+          let bStage = make_view_smem(addr bBuf[0], bStageLayout, slot * Nb * Kb)
+          var rA: tile(A.T, aLayout)
+          var rB: tile(B.T, bLayout)
+          rA.load(aStage, tvmA, lane, (wr, 0))
+          rB.load(bStage, tvmB, lane, (wc, 0))
+          mma.atom.gemm_tile(rD, rA, rB, rD)
+        epilogue:
+          if alpha != 1.0'f32:
+            for i in 0 ..< cLayout.size():
+              rD[i] = alpha * rD[i]
+          if beta != 0.0'f32:
+            let rC = tile(C.T, cLayout).load(C, tvmC, lane, (wM, wN))
+            for i in 0 ..< cLayout.size():
+              rD[i] += beta * rC[i]
+          D.store(rD, tvmC, lane, (wM, wN))
+
+# ═══════════════════════════════════════════════════════════════════════
+#  Public API
+# ═══════════════════════════════════════════════════════════════════════
+
+proc gemm*(mma: static TiledMma, D: distinct TensorView, alpha: float32, A, B: distinct TensorView, beta: float32, C: distinct TensorView) =
+  ## D = alpha·A·B + beta·C.
+  ##
+  ## - CUDA calls with matching 16-bit operands and supported destination and addend types route to `gemm_pipelined`.
+  ## - Other backends, operand types, and output types use `gemm_direct`.
+  when ccGetBackend() == ctCuda and
+       (A.T is float16 or A.T is bfloat16) and
+       A.T is B.T and
+       A.T is mma.TA and B.T is mma.TB and
+       D.T is float32 and
+       C.T is float32:
+    gemm_pipelined(mma, D, alpha, A, B, beta, C)
+  else:
+    gemm_direct(mma, D, alpha, A, B, beta, C)
+
 proc matmul*(mma: static TiledMma, D, A, B: distinct TensorView) =
-  ## D = A·B, same tile grid and launch mapping as gemm.
+  ## D = A·B.
   gemm(mma, D, 1.0'f32, A, B, 0.0'f32, D)
