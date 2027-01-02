@@ -35,7 +35,7 @@ not just `engine.ingest()` (see [`AGENTS.md`](AGENTS.md)).
   `cuda_lang.nim`, `opencl_lang.nim`, `glsl_lang.nim`, `hlsl_lang.nim`, `wgsl_lang.nim`, `msl_lang.nim`.
 - **A pass pipeline.** Semantic work lives in named passes under [`src/codegen/passes/`](src/codegen/passes/),
   run through a `PassRegistry`.
-  Pass families: normalizations, preprocessing, lowering, and validations.
+  Pass families: normalizations, preprocessing, and lowering.
 - **Compile-time codegen.** The `cuda`/`opencl`/`glsl`/`hlsl`/`webgpu`/`metal` macros emit
   source at compile time through [`src/codegen/gpu_compiler.nim`](src/codegen/gpu_compiler.nim).
 - **Tests.** IR-level tests under [`tests/ir/`](tests/ir/) plus auto-runnable suites per backend
@@ -138,7 +138,6 @@ workspace/crucible/
         passes_normalizations.nim  Frontend-extraction passes
         passes_preprocessing.nim  Preprocessing (incl. mangleNames, backend phases)
         passes_lowering.nim       Lowering (gtSpan -> ptr+len, etc.)
-        passes_validations.nim    Pre/post validation passes
         passes_cuda.nim           Per-language passes
         passes_glsl.nim
         passes_msl.nim

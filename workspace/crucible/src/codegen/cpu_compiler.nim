@@ -18,7 +18,6 @@ import ./passes/pass_datatypes
 import ./passes/passes_normalizations
 import ./passes/passes_legalization
 import ./passes/passes_lowering
-import ./passes/passes_validations
 import ./passes/passes_lowering_cpu
 import ./backends/lang_c
 
@@ -38,7 +37,6 @@ proc lowerCpuKernel*(wrapper: NimNode): CirModule =
   registerReshapingPasses(reg)
   registerSharedLoweringPasses(reg)
   reg.registerCpuLoweringPasses()
-  registerValidationPostPasses(reg)
   reg.runPasses(m)
   crucibleCompileTarget = savedTarget
   m

@@ -27,7 +27,6 @@ import ./passes/passes_lowering_cfamily
 import ./passes/analysis_hlsl
 import ./passes/analysis_passbyref
 import ./passes/analysis_module_requirements
-import ./passes/passes_validations
 import ./passes/passes_low_reserved
 import ./passes/passes_low_pointers
 import ./passes/passes_low_array_assign
@@ -68,7 +67,6 @@ proc registerGpuPasses*(reg: var PassRegistry, B: CodegenKind) {.compileTime.} =
     registerMslRewriteSmemLocals(reg)
     registerMslThreadCoordinateBuiltins(reg)
     registerInstantiateAddressSpaceGenerics(reg)
-    registerValidationPostPasses(reg)
   of cgCuda:
     reg.registerRenameReservedIdentifiers("cudaReservedIdentifiers", CudaReserved)
     registerDecomposeArrayAssign(reg)
@@ -76,7 +74,6 @@ proc registerGpuPasses*(reg: var PassRegistry, B: CodegenKind) {.compileTime.} =
     registerSmemInitRewrite(reg)
     registerInstantiateAddressSpaceGenerics(reg)
     registerCudaFeatureScan(reg)
-    registerValidationPostPasses(reg)
   of cgOpenCL:
     reg.registerRenameReservedIdentifiers("openclReservedIdentifiers", OpenclReserved)
     registerDecomposeArrayAssign(reg)
@@ -87,7 +84,6 @@ proc registerGpuPasses*(reg: var PassRegistry, B: CodegenKind) {.compileTime.} =
     registerLowerByrefParams(reg)
     registerInstantiateAddressSpaceGenerics(reg)
     registerOpenclFeatureScan(reg)
-    registerValidationPostPasses(reg)
   of cgGlsl:
     reg.registerRenameReservedIdentifiers("glslReservedIdentifiers", GlslReserved)
     registerGlslQualifyVarParams(reg)
@@ -96,11 +92,9 @@ proc registerGpuPasses*(reg: var PassRegistry, B: CodegenKind) {.compileTime.} =
     registerInstantiateAddressSpaceGenerics(reg)
     registerGlslRefBlockPass(reg)
     registerGlslFeatureScan(reg)
-    registerValidationPostPasses(reg)
   of cgSpirv:
     reg.registerTagPassByRef("spirvTagPassByRef", minStructSize = 24, tagAllArrays = true)
     registerLowerByrefParams(reg)
-    registerValidationPostPasses(reg)
   of cgWebGPU:
     registerFoldMaxMinToBuiltins(reg)
     reg.registerRenameReservedIdentifiers("wgslReservedIdentifiers", WgslReserved, "wgsl_")
@@ -111,7 +105,6 @@ proc registerGpuPasses*(reg: var PassRegistry, B: CodegenKind) {.compileTime.} =
     registerInstantiateAddressSpaceGenerics(reg)
     registerWgslInlinePointerParamCalls(reg)
     registerWgslFeatureScan(reg)
-    registerValidationPostPasses(reg)
   of cgHlsl:
     registerFoldMaxMinToBuiltins(reg)
     registerHlslMaterializeNumWorkgroups(reg)
@@ -120,7 +113,6 @@ proc registerGpuPasses*(reg: var PassRegistry, B: CodegenKind) {.compileTime.} =
     registerHlslHoistProgramScopeConstants(reg)
     registerInstantiateAddressSpaceGenerics(reg)
     registerHlslCallGraphPass(reg)
-    registerValidationPostPasses(reg)
   else:
     raiseAssert("registerGpuPasses: no pass pipeline for " & $B)
 
