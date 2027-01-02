@@ -70,7 +70,36 @@ macro checkLdMatrixFragmentLayout(layoutTy: typedesc, matrices: static int): unt
       raiseAssert "ldmatrix destination fragment layout must have single outer repetitions"
   result = newStmtList()
 
-func checkLdMatrixThreadValueMap[Sh, St](layout: Layout[Sh, St], M, K: static int, matrices: static int) =
+func resolveLdMatrixFragmentRowAxis[Sh, St](layout: Layout[Sh, St]): int =
+  ## Axis (0 = M/N, 1 = K) indexed by the `lane div 4` digit of the fragment
+  ## thread/value map, -1 when the map is not an ldmatrix fragment.
+  var rowAxis = -1
+  var m0, k0, m4, k4, m1, k1: int
+  for slot in 0 ..< 2:
+    for lane in 0 ..< 32:
+      let coord = idx2crd(layout.shape, slot * 32 + lane)
+      let pos = crd2idx(layout, coord)
+      when typeof(pos) is (int, int):
+        let (m, k) = pos
+        if slot == 0 and lane == 0:
+          m0 = m
+          k0 = k
+        elif slot == 0 and lane == 4:
+          m4 = m
+          k4 = k
+        elif slot == 0 and lane == 1:
+          m1 = m
+          k1 = k
+  if m4 - m0 == 1 and k4 - k0 == 0 and m1 - m0 == 0 and k1 - k0 == 2:
+    rowAxis = 0
+  elif m4 - m0 == 0 and k4 - k0 == 1 and m1 - m0 == 2 and k1 - k0 == 0:
+    rowAxis = 1
+  rowAxis
+
+func checkLdMatrixThreadValueMap[Sh, St](layout: Layout[Sh, St], M, K: static int,
+                                          matrices: static int,
+                                          srcAxis: static int,
+                                          transposed: static bool) =
   when layout.shape.rank() != 2:
     raiseAssert "ldmatrix thread/value map must have a rank-2 domain: ((threads, values), repetitions)"
   elif layout.shape[0].rank() != 2:
@@ -90,12 +119,16 @@ func checkLdMatrixThreadValueMap[Sh, St](layout: Layout[Sh, St], M, K: static in
           let (m, k) = pos
           let word = slot div 2
           let half = slot mod 2
-          let mBlock = word mod mBlocks
-          let kBlock = word div mBlocks
-          let expectedM = mBlock * 8 + (lane div 4)
-          let expectedK = kBlock * 8 + 2 * (lane mod 4) + half
+          let block0 = word mod mBlocks
+          let block1 = word div mBlocks
+          let laneRow = lane div 4
+          let lanePair = 2 * (lane mod 4) + half
+          let addrDigit = if transposed: lanePair else: laneRow
+          let chunkDigit = if transposed: laneRow else: lanePair
+          let expectedM = block0 * 8 + (if srcAxis == 0: chunkDigit else: addrDigit)
+          let expectedK = block1 * 8 + (if srcAxis == 0: addrDigit else: chunkDigit)
           if m != expectedM or k != expectedK:
-            raiseAssert "ldmatrix thread/value map does not match the canonical ldmatrix mapping"
+            raiseAssert "ldmatrix thread/value map does not match the atom's lane mapping"
         else:
           raiseAssert "ldmatrix thread/value map must target tile coordinates"
 
@@ -137,7 +170,9 @@ proc loadMatrixImpl[T, LD, LS, Sh, St, TSh](
     dst: var Tile[T, LD], src: SharedTensorView[T, LS],
     tvm: static ThreadValueMap[Sh, St, TSh], threadIdx: int,
     tileID: (int, int), padWith: T = zero(T)) =
-  ## Shared-memory tile load through `SM75_U32x{1,2,4}_LDSM_N`.
+  ## Shared-memory tile load through SM75 ldmatrix atoms normal or transposed.
+  ## The source contiguous axis and the fragment thread/value map select
+  ## `SM75_U32x{1,2,4}_LDSM_N` or `SM75_U16x{2,4,8}_LDSM_T`.
   ## Canonical single-atom tile shapes, layouts, and thread/value maps use that path, other cases use `loadImpl`.
   ##
   ## Precondition:
@@ -151,24 +186,39 @@ proc loadMatrixImpl[T, LD, LS, Sh, St, TSh](
   const kBlocks = K div 8
   const matrices = mBlocks * kBlocks
   when M mod 8 == 0 and K mod 8 == 0 and matrices in {4, 2, 1}:
-    checkLayout(typeof(src.layout), sizeof(T), allowF2 = true, requireInjective = false, "ldmatrix source")
+    checkLayout(typeof(src.layout), sizeof(T), allowF2 = true, requireInjective = false,
+                allowFirstContiguous = true, "ldmatrix source")
     checkLdMatrixFragmentLayout(typeof(dst.getLayout()), matrices)
-    static: checkLdMatrixThreadValueMap(tvm.layout, M, K, matrices)
+    const srcAxis = resolveLayoutContiguousAxis(typeof(src.layout), allowFirstContiguous = true)
+    const fragRowAxis = resolveLdMatrixFragmentRowAxis(tvm.layout)
+    const transposed = srcAxis == fragRowAxis
+    static: checkLdMatrixThreadValueMap(tvm.layout, M, K, matrices, srcAxis, transposed)
     const atom =
-      when matrices == 4:
-        SM75_U32x4_LDSM_N
-      elif matrices == 2:
-        SM75_U32x2_LDSM_N
+      when transposed:
+        when matrices == 4:
+          SM75_U16x8_LDSM_T
+        elif matrices == 2:
+          SM75_U16x4_LDSM_T
+        else:
+          SM75_U16x2_LDSM_T
       else:
-        SM75_U32x1_LDSM_N
+        when matrices == 4:
+          SM75_U32x4_LDSM_N
+        elif matrices == 2:
+          SM75_U32x2_LDSM_N
+        else:
+          SM75_U32x1_LDSM_N
     let lane = threadIdx
     let tileRow = tileID[0] * M
     let tileCol = tileID[1] * K
     let matrixIdx = (lane div 8) mod matrices
     let mBlock = matrixIdx mod mBlocks
     let kBlock = matrixIdx div mBlocks
-    let srcRow = tileRow + mBlock * 8 + (lane mod 8)
-    let srcCol = tileCol + kBlock * 8
+    let (srcRow, srcCol) =
+      when srcAxis == 0:
+        (tileRow + mBlock * 8, tileCol + kBlock * 8 + (lane mod 8))
+      else:
+        (tileRow + mBlock * 8 + (lane mod 8), tileCol + kBlock * 8)
     let off = crd2idx(src.layout, (srcRow, srcCol), src.offset)
     let words = ldmatrix(atom, addr src.data[off])
     staticFor k, 0, matrices:

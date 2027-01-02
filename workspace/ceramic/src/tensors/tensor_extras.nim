@@ -10,6 +10,7 @@ import workspace/ceramic/src/layout_algebra
 import workspace/ceramic/src/layout_algebra/layouts
 import workspace/ceramic/src/layout_algebra/layout_compiletime
 import workspace/ceramic/src/tensors/tensor_datatypes
+import workspace/ceramic/src/tensors/tensor_selectors
 
 macro transposedSelect*(layout: Layout, dim0, dim1: static int): untyped =
   let dimCount = layout.rank()
@@ -24,11 +25,15 @@ template transpose*(t: AnyTensor, dim0, dim1: static int): auto =
   ## Swaps dimensions `dim0` and `dim1`, zero-copy:
   ## - the shape and stride entries at the two positions exchange
   ## - the memory is untouched and the result reads the same data
+  ## - a tagged shared view keeps its `smem` tag
   ##
   ## Example: V stores one row of Dv elements per sequence step with the rows
   ## contiguous in memory. transpose(1, 0) reads the same memory with the dimensions exchanged.
   ##   vV = V(batch, kvHead, _, _).transpose(1, 0)  # the shape is (Dv, S)
-  make_view(t.data, transposedSelect(t.getLayout(), dim0, dim1), getOffset(t))
+  when hasSmemTag(t):
+    make_view_smem(addr t.data[0], transposedSelect(t.getLayout(), dim0, dim1), t.getOffset())
+  else:
+    make_view(addr t.data[0], transposedSelect(t.getLayout(), dim0, dim1), t.getOffset())
 
 proc checkPermutation(Is: openArray[int]) {.compileTime.} =
   for m in 0 ..< Is.len:
