@@ -1,7 +1,8 @@
 ## SM75 ldmatrix shared to register tile load
 ##
 ## Test that tile load from shared storage returns exact ldmatrix fragments
-## for plain and F2-swizzled bfloat16 layouts.
+## for plain and F2-swizzled bfloat16 layouts, including row-major B(K,N) through
+## a transposed shared view and the trans ldmatrix atoms.
 ## Test that a shared load outside ldmatrix support pads out-of-bounds reads with `padWith`.
 ##
 ## Run:
@@ -75,6 +76,38 @@ const ldsmLoadKernels = cuda:
     for i in 0 ..< 4:
       outp[lane * 4 + i] = toBf32(rB.data[i])
 
+  proc rowMajorBLoad(outp: ptr UncheckedArray[float32], src: ptr UncheckedArray[bfloat16], num_threads: int32) {.global.} =
+    const mma = tiledMma(float32, bfloat16, bfloat16, 16, 8, 16)
+    const tvmB = mma.getThreadValueMap(opB)
+    var buf {.smem, align(16).}: array[128, bfloat16]
+    let dst = make_view_smem(addr buf[0], make_layout((16, 8), LayoutRight))
+    let sv = make_view(addr src[0], make_layout((16, 8), LayoutRight))
+    let lane = getLocalThreadID()
+    loadAsync(dst, sv, (0, 0), lane, int(num_threads))
+    loadAsyncCommit()
+    loadAsyncWait(0)
+    syncthreads()
+    var rB: tile(bfloat16, mma.getMmaLayout(opB))
+    rB.load(dst.transpose(0, 1), tvmB, lane, (0, 0))
+    for i in 0 ..< 4:
+      outp[lane * 4 + i] = toBf32(rB.data[i])
+
+  proc swizzledRowMajorBLoad(outp: ptr UncheckedArray[float32], src: ptr UncheckedArray[bfloat16], num_threads: int32) {.global.} =
+    const mma = tiledMma(float32, bfloat16, bfloat16, 16, 8, 16)
+    const tvmB = mma.getThreadValueMap(opB)
+    var buf {.smem, align(16).}: array[1024, bfloat16]
+    let dst = make_view_smem(addr buf[0], make_layout((16, 64), (F2[72](), F2[1]())))
+    let sv = make_view(addr src[0], make_layout((16, 64), LayoutRight))
+    let lane = getLocalThreadID()
+    loadAsync(dst, sv, (0, 0), lane, int(num_threads))
+    loadAsyncCommit()
+    loadAsyncWait(0)
+    syncthreads()
+    var rB: tile(bfloat16, mma.getMmaLayout(opB))
+    rB.load(dst.transpose(0, 1), tvmB, lane, (0, 0))
+    for i in 0 ..< 4:
+      outp[lane * 4 + i] = toBf32(rB.data[i])
+
   proc fallbackPadLoad(outp: ptr UncheckedArray[float32], rows, cols: int32) {.global.} =
     const mma = tiledMma(float32, bfloat16, bfloat16, 16, 8, 16)
     const tvmA = mma.getThreadValueMap(opA)
@@ -119,6 +152,15 @@ proc checkB(got: array[128, float32], stride: int) =
     doAssert got[lane * 4 + 2] == float32(n * stride + kLo + 8)
     doAssert got[lane * 4 + 3] == float32(n * stride + kLo + 9)
 
+proc checkRowMajorB(got: array[128, float32]) =
+  for lane in 0 ..< 32:
+    let n = lane div 4
+    let kLo = 2 * (lane mod 4)
+    doAssert got[lane * 4 + 0] == float32(kLo * 8 + n)
+    doAssert got[lane * 4 + 1] == float32((kLo + 1) * 8 + n)
+    doAssert got[lane * 4 + 2] == float32((kLo + 8) * 8 + n)
+    doAssert got[lane * 4 + 3] == float32((kLo + 9) * 8 + n)
+
 proc runTests() =
   var engine = newEngine(runCuda)
   engine.ingest(ldsmLoadKernels)
@@ -153,6 +195,29 @@ proc runTests() =
   engine.launchKernel<<(grid: (1, 1), blk: (32, 1))>>("swizzledBLoad", oDev, (s512, 32'i32))
   engine.copyToHostFromDevice(gotB, oDev)
   checkB(gotB, 16)
+
+  var src128: array[128, bfloat16]
+  for k in 0 ..< 16:
+    for n in 0 ..< 8:
+      src128[k * 8 + n] = toBf16(float32(k * 8 + n))
+  let s128 = engine.allocDevice(bfloat16, 128)
+  engine.copyToDeviceFromHost(s128, src128)
+  engine.launchKernel<<(grid: (1, 1), blk: (32, 1))>>("rowMajorBLoad", oDev, (s128, 32'i32))
+  engine.copyToHostFromDevice(gotB, oDev)
+  checkRowMajorB(gotB)
+
+  var src1024: array[1024, bfloat16]
+  for k in 0 ..< 16:
+    for n in 0 ..< 64:
+      if n < 8:
+        src1024[k * 64 + n] = toBf16(float32(k * 8 + n))
+      else:
+        src1024[k * 64 + n] = toBf16(float32(-1.0))
+  let s1024 = engine.allocDevice(bfloat16, 1024)
+  engine.copyToDeviceFromHost(s1024, src1024)
+  engine.launchKernel<<(grid: (1, 1), blk: (32, 1))>>("swizzledRowMajorBLoad", oDev, (s1024, 32'i32))
+  engine.copyToHostFromDevice(gotB, oDev)
+  checkRowMajorB(gotB)
 
   let oPad = engine.allocDevice(float32, 512)
   var gotPad: array[512, float32]
