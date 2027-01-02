@@ -76,6 +76,10 @@ func toFp32*(x: float16): float32 {.builtin.} =
     return cast[float32](sign or (uint32(103 + k) shl 23) or man)
   return cast[float32](sign or (uint32(exp16 + 112) shl 23) or (man16 shl 13))
 
+func toFp16x2*(lo, hi: float32): uint32 {.builtin, cudaName: "crucible_toFp16x2".} =
+  ## - Returns: two fp16 values packed in one 32-bit word, `lo` in the low 16 bits
+  uint32(cast[uint16](toFp16(lo))) or (uint32(cast[uint16](toFp16(hi))) shl 16)
+
 func toBf16*(x: float32): bfloat16 {.builtin.} =
   ## - Returns: the bf16 value nearest to `x`, round-to-nearest-even
   let u = cast[uint32](x)
@@ -90,6 +94,10 @@ func toBf16*(x: float32): bfloat16 {.builtin.} =
 func toBf32*(x: bfloat16): float32 {.builtin.} =
   ## - Returns: the fp32 value of `x`, exact widening
   cast[float32](uint32(cast[uint16](x)) shl 16)
+
+func toBf16x2*(lo, hi: float32): uint32 {.builtin, cudaName: "crucible_toBf16x2".} =
+  ## - Returns: two bf16 values packed in one 32-bit word, `lo` in the low 16 bits
+  uint32(cast[uint16](toBf16(lo))) or (uint32(cast[uint16](toBf16(hi))) shl 16)
 
 func toFp8e4m3*(x: float32): fp8e4m3 {.builtin.} =
   ## - Returns: the fp8e4m3 (OCP OFP8 E4M3fn) value nearest to `x`,
