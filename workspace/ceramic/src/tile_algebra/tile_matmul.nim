@@ -50,7 +50,7 @@ proc getMmaAtom*(TAcc, TA, TB: typedesc): static MmaAtom {.inline.} =
       UNIVERSAL_1x1x1_F32BF16BF16F32
     else: {.error: "no MMA atom for the requested element types".}
 
-type TiledMma*[TAcc, TA, TB; MT, NT, KT: static int; Mw, Nw, Kw: static int = 1] = object
+type TiledMma*[TAcc, TA, TB; MT, NT, KT: static int; Mw, Nw, Kw: static int = 1; buffering: static int = 2] = object
   ## A tile-shaped MMA schedule: per-warp tile (MT, NT, KT) repeats the atom cell
   ## over a (Mw, Nw) warp grid per CTA.
   ##
@@ -58,22 +58,27 @@ type TiledMma*[TAcc, TA, TB; MT, NT, KT: static int; Mw, Nw, Kw: static int = 1]
   ## - the CTA block tile is (Mb, Nb) = (MT * Mw, NT * Nw) over K block Kb = KT * Kw
   ## - warp ids decompose in M-fastest order: wr = warpId mod Mw, wc = warpId div Mw
   ## - Kw must be 1, K-warp splitting is unsupported
+  #
+  # buffering is the pipeline stage count for staged kernels, default 2.
   atom*: MmaAtom
 
 proc tiledMma*[TAcc, TA, TB](
       _: typedesc[TAcc], _: typedesc[TA], _: typedesc[TB],
       MT, NT, KT: static int,
-      Mw: static int = 1, Nw: static int = 1, Kw: static int = 1
-    ): TiledMma[TAcc, TA, TB, MT, NT, KT, Mw, Nw, Kw] {.inline.} =
+      Mw: static int = 1, Nw: static int = 1, Kw: static int = 1,
+      buffering: static int = 2
+    ): TiledMma[TAcc, TA, TB, MT, NT, KT, Mw, Nw, Kw, buffering] {.inline.} =
   const atom = getMmaAtom(TAcc, TA, TB)
   static:
     if Mw <= 0 or Nw <= 0:
       raiseAssert "tiledMma: warp grid dimensions must be positive"
     if Kw != 1:
       raiseAssert "tiledMma: K-warp splitting is unsupported, Kw must be 1"
+    if buffering < 2 or buffering > 4:
+      raiseAssert "tiledMma: buffering must be in 2..4, got " & $buffering
     if MT mod atom.getM() != 0 or NT mod atom.getN() != 0 or KT mod atom.getK() != 0:
       raiseAssert "tiledMma: the tile dimensions are not multiples of the resolved atom's cell dimensions"
-  result = TiledMma[TAcc, TA, TB, MT, NT, KT, Mw, Nw, Kw](atom: atom)
+  result = TiledMma[TAcc, TA, TB, MT, NT, KT, Mw, Nw, Kw, buffering](atom: atom)
 
 # ═══════════════════════════════════════════════════════════════════════
 #  Warp grid and CTA block geometry
