@@ -215,7 +215,7 @@ proc loadMatrixImpl[T, LD, LS, Sh, St, TSh](
     let mBlock = matrixIdx mod mBlocks
     let kBlock = matrixIdx div mBlocks
     let (srcRow, srcCol) =
-      when transposed:
+      when srcAxis == 0:
         (tileRow + mBlock * 8, tileCol + kBlock * 8 + (lane mod 8))
       else:
         (tileRow + mBlock * 8 + (lane mod 8), tileCol + kBlock * 8)
