@@ -1,6 +1,8 @@
 ## Staged shared-memory GEMM on CUDA
 ##
 ## Test that public gemm and matmul match the fp32 host reference for bf16 and f16 operands.
+## Output cases cover fp32, bf16 and f16 destinations and exercise the packed 16-bit store fast path
+## on full interior warp tiles, with guarded fallback stores on ragged, unaligned and non-contiguous tiles.
 ## The cases cover single-warp and multi-warp CTAs, multi-atom per-warp tiles, ring depths 2 to 4, grid stride,
 ## ragged M/N/K edges, and alpha/beta epilogues.
 ##
@@ -80,6 +82,45 @@ const gemmPipelinedKernels = cuda:
     let bV = make_view(addr b[0], make_layout((int(N), int(K)), (int(K), 1)))
     gemm(mma, dV, alpha, aV, bV, beta, cV)
 
+  proc gemmPipelined2x1Bf16Out(
+      d: ptr UncheckedArray[bfloat16], a, b: ptr UncheckedArray[bfloat16], c: ptr UncheckedArray[float32],
+      M, N, K, dRowStride, dColStride: int32, alpha, beta: float32) {.global.} =
+    const mma = tiledMma(float32, bfloat16, bfloat16, 16, 8, 16, 2, 1, 1)
+    let dV = make_view(addr d[0], make_layout((int(M), int(N)), (int(dRowStride), int(dColStride))))
+    let cV = make_view(addr c[0], make_layout((int(M), int(N)), (int(N), 1)))
+    let aV = make_view(addr a[0], make_layout((int(M), int(K)), (int(K), 1)))
+    let bV = make_view(addr b[0], make_layout((int(N), int(K)), (int(K), 1)))
+    gemm(mma, dV, alpha, aV, bV, beta, cV)
+
+  proc gemmPipelined2x2F16Out(
+      d: ptr UncheckedArray[float16], a, b: ptr UncheckedArray[float16], c: ptr UncheckedArray[float32],
+      M, N, K, dRowStride, dColStride: int32, alpha, beta: float32) {.global.} =
+    const mma = tiledMma(float32, float16, float16, 16, 8, 16, 2, 2, 1)
+    let dV = make_view(addr d[0], make_layout((int(M), int(N)), (int(dRowStride), int(dColStride))))
+    let cV = make_view(addr c[0], make_layout((int(M), int(N)), (int(N), 1)))
+    let aV = make_view(addr a[0], make_layout((int(M), int(K)), (int(K), 1)))
+    let bV = make_view(addr b[0], make_layout((int(N), int(K)), (int(K), 1)))
+    gemm(mma, dV, alpha, aV, bV, beta, cV)
+
+  proc gemmPipelined2x1F16OutMultiAtom(
+      d: ptr UncheckedArray[float16], a, b: ptr UncheckedArray[float16], c: ptr UncheckedArray[float32],
+      M, N, K, dRowStride, dColStride: int32, alpha, beta: float32) {.global.} =
+    const mma = tiledMma(float32, float16, float16, 32, 16, 16, 2, 1, 1)
+    let dV = make_view(addr d[0], make_layout((int(M), int(N)), (int(dRowStride), int(dColStride))))
+    let cV = make_view(addr c[0], make_layout((int(M), int(N)), (int(N), 1)))
+    let aV = make_view(addr a[0], make_layout((int(M), int(K)), (int(K), 1)))
+    let bV = make_view(addr b[0], make_layout((int(N), int(K)), (int(K), 1)))
+    gemm(mma, dV, alpha, aV, bV, beta, cV)
+
+  proc matmulPipelined2x2Bf16Out(
+      d: ptr UncheckedArray[bfloat16], a, b: ptr UncheckedArray[bfloat16],
+      M, N, K, dRowStride, dColStride: int32) {.global.} =
+    const mma = tiledMma(float32, bfloat16, bfloat16, 16, 8, 16, 2, 2, 1)
+    let dV = make_view(addr d[0], make_layout((int(M), int(N)), (int(dRowStride), int(dColStride))))
+    let aV = make_view(addr a[0], make_layout((int(M), int(K)), (int(K), 1)))
+    let bV = make_view(addr b[0], make_layout((int(N), int(K)), (int(K), 1)))
+    matmul(mma, dV, aV, bV)
+
 proc fillOperand[T, L](ht: var HostTensor[T, L], seed: int) =
   let
     rows = toInt(ht.layout.shape[0])
@@ -127,6 +168,51 @@ proc checkGemmPipelined[E: HwEngine, TIn](
   assertAllClose(dHost.view(), refHost.view(), rtol = 1e-5, abstol = 1e-3,
     msg = kernel & " " & $TIn & " " & $M & "x" & $N & "x" & $K)
 
+proc checkGemmPipelinedOut[E: HwEngine, TIn, TOut](
+    engine: E,
+    _: typedesc[TIn],
+    _: typedesc[TOut],
+    kernel: string,
+    Mw, Nw: static int,
+    M, N, K: int,
+    alpha, beta: float32,
+    dStrides: (int, int),
+    useMatmul: static bool,
+    grid: (int, int),
+    rtol, abstol: float64) =
+  var
+    aHost = makeHostTensor(TIn, (M, K), (K, 1))
+    bHost = makeHostTensor(TIn, (N, K), (K, 1))
+    cHost = makeHostTensor(float32, (M, N), (N, 1))
+    dHost = makeHostTensor(TOut, (M, N), dStrides)
+    refHost = makeHostTensor(float32, (M, N), (N, 1))
+  fillOperand(aHost, 1)
+  fillOperand(bHost, 2)
+  fillOperand(cHost, 3)
+  var dView = dHost.view()
+  fillWith_cpu(dView, to(-12345.0'f32, TOut))
+  let
+    aDev = engine.bridge(aHost)
+    bDev = engine.bridge(bHost)
+    cDev = engine.bridge(cHost)
+    dDev = engine.bridge(dHost)
+  let blk = (32 * Mw * Nw, 1)
+  let (dr, dc) = dStrides
+  if useMatmul:
+    engine.launchKernel<<(grid: grid, blk: blk)>>(
+      kernel, dDev.data, (aDev.data, bDev.data, int32(M), int32(N), int32(K),
+        int32(dr), int32(dc)))
+  else:
+    engine.launchKernel<<(grid: grid, blk: blk)>>(
+      kernel, dDev.data, (aDev.data, bDev.data, cDev.data,
+        int32(M), int32(N), int32(K), int32(dr), int32(dc), alpha, beta))
+  engine.copyToHostFromDevice(dHost.data.toOpenArray(0, dHost.len - 1), dDev.data)
+  gemm_ref(refHost, alpha, aHost, bHost, beta, cHost)
+  let got = dHost.to(float32)
+  assertAllClose(got.view(), refHost.view(), rtol = rtol, abstol = abstol,
+    msg = kernel & " " & $TOut & " " & $M & "x" & $N & "x" & $K &
+          " strides " & $dStrides)
+
 proc runTests() =
   var engine = newEngine(runCuda)
   engine.ingest(gemmPipelinedKernels)
@@ -148,6 +234,34 @@ proc runTests() =
   # 2-warp CTA quadruple-buffered grid-stride coverage
   checkGemmPipelined(engine, bfloat16, "gemmPipelined2x1Bf16S4", 2, 1, 64, 24, 32,
     1.0'f32, 0.0'f32, false, (1, 2))
+
+  # 16-bit output, full interior warp tiles take the packed store fast path
+  checkGemmPipelinedOut(engine, bfloat16, bfloat16, "gemmPipelined2x1Bf16Out", 2, 1,
+    64, 24, 32, 0.5'f32, 1.5'f32, (24, 1), false, (1, 1), 2e-2, 2e-2)
+  checkGemmPipelinedOut(engine, float16, float16, "gemmPipelined2x2F16Out", 2, 2,
+    64, 48, 32, 0.5'f32, 1.5'f32, (48, 1), false, (1, 1), 1e-2, 1e-2)
+  checkGemmPipelinedOut(engine, float16, float16, "gemmPipelined2x1F16OutMultiAtom", 2, 1,
+    64, 32, 32, 1.0'f32, 0.0'f32, (32, 1), false, (1, 1), 1e-2, 1e-2)
+  # ragged edges fall back to guarded stores on partial warp tiles
+  checkGemmPipelinedOut(engine, bfloat16, bfloat16, "gemmPipelined2x1Bf16Out", 2, 1,
+    50, 20, 24, 1.0'f32, 0.0'f32, (20, 1), false, (1, 1), 2e-2, 2e-2)
+  checkGemmPipelinedOut(engine, float16, float16, "gemmPipelined2x2F16Out", 2, 2,
+    50, 20, 24, 0.5'f32, 1.5'f32, (20, 1), false, (2, 2), 1e-2, 1e-2)
+  checkGemmPipelinedOut(engine, float16, float16, "gemmPipelined2x1F16OutMultiAtom", 2, 1,
+    70, 20, 24, 2.0'f32, 0.5'f32, (20, 1), false, (2, 2), 1e-2, 1e-2)
+  # odd M stride leaves half the lanes unaligned and uses the store fallback
+  checkGemmPipelinedOut(engine, bfloat16, bfloat16, "gemmPipelined2x1Bf16Out", 2, 1,
+    64, 24, 32, 1.0'f32, 0.0'f32, (25, 1), false, (1, 1), 2e-2, 2e-2)
+  checkGemmPipelinedOut(engine, float16, float16, "gemmPipelined2x2F16Out", 2, 2,
+    64, 48, 32, 1.0'f32, 1.0'f32, (49, 1), false, (1, 1), 1e-2, 1e-2)
+  # column-major destination strides take the store fallback
+  checkGemmPipelinedOut(engine, bfloat16, bfloat16, "gemmPipelined2x1Bf16Out", 2, 1,
+    64, 24, 32, 1.0'f32, 0.0'f32, (1, 64), false, (1, 1), 2e-2, 2e-2)
+  # matmul 16-bit output, full interior and ragged
+  checkGemmPipelinedOut(engine, bfloat16, bfloat16, "matmulPipelined2x2Bf16Out", 2, 2,
+    64, 48, 32, 1.0'f32, 0.0'f32, (48, 1), true, (1, 1), 2e-2, 2e-2)
+  checkGemmPipelinedOut(engine, bfloat16, bfloat16, "matmulPipelined2x2Bf16Out", 2, 2,
+    50, 20, 24, 1.0'f32, 0.0'f32, (20, 1), true, (2, 2), 2e-2, 2e-2)
 
 when isMainModule:
   runTests()
