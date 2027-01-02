@@ -39,9 +39,13 @@ proc runTaggedStorage() =
   static: doAssert hasSmemTag(chainedPartial), "a chained partial () slice is tagged"
   let rangeSlice = s(1 ..< 3, _)
   static: doAssert hasSmemTag(rangeSlice), "a range () slice of shared storage is tagged"
+  let transposed = s.transpose(1, 0)
+  static: doAssert hasSmemTag(transposed), "a transpose of shared storage is tagged"
+  static: doAssert hasSmemTag(s.transpose(1, 0)), "a transpose expression of shared storage is tagged"
   s[0, 0] = 7'u32
   doAssert sliced[0, 0] == 7'u32, "the tagged slice aliases the storage element"
   doAssert col[0] == 7'u32, "the tagged column slice aliases the storage element"
+  doAssert transposed[0, 0] == 7'u32, "the tagged transpose aliases the storage element"
 
 proc runTaggedAlias() =
   var buf: array[64, uint32]
@@ -53,6 +57,9 @@ proc runTaggedAlias() =
   let col = sv(_, 0)
   static: doAssert hasSmemTag(col), "a partial () slice of a SharedTensorView is tagged"
   static: doAssert hasSmemTag(sv(_, 0)), "a partial () slice expression of a SharedTensorView is tagged"
+  let transposed = sv.transpose(1, 0)
+  static: doAssert hasSmemTag(transposed), "a transpose of a SharedTensorView variable is tagged"
+  static: doAssert hasSmemTag(sv.transpose(1, 0)), "a transpose expression of a SharedTensorView is tagged"
 
 proc runUntaggedViews() =
   var buf: array[64, uint32]
@@ -61,6 +68,9 @@ proc runUntaggedViews() =
   let sliced = plain(_, _)
   static: doAssert not hasSmemTag(sliced), "an ordinary view slice is untagged"
   static: doAssert not hasSmemTag(plain(_, _)), "an ordinary view slice expression is untagged"
+  let transposed = plain.transpose(1, 0)
+  static: doAssert not hasSmemTag(transposed), "an ordinary view transpose is untagged"
+  static: doAssert not hasSmemTag(plain.transpose(1, 0)), "an ordinary view transpose expression is untagged"
 
 proc runWhenFold() =
   var buf: array[64, uint32]
