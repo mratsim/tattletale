@@ -358,9 +358,9 @@ proc storeVectorized[TD: float16 or bfloat16, LD, LS, Sh, St, TSh](
       for p in 0 ..< regLayout.size() div 2:
         let word =
           when TD is float16:
-            float32x2ToFp16x2(src[2 * p], src[2 * p + 1])
+            packFloat32x2ToFp16x2(src[2 * p], src[2 * p + 1])
           else:
-            float32x2ToBf16x2(src[2 * p], src[2 * p + 1])
+            packFloat32x2ToBf16x2(src[2 * p], src[2 * p + 1])
         words[regLayout.crd2idx(2 * p) div 2] = word
       packed = true
   if not packed:
