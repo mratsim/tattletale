@@ -94,7 +94,7 @@ It delegates to a typed macro that runs four steps.
 flowchart LR
     B["Nim kernel body"] --> F["frontend/nim_to_crucible<br/>lowerCirv2"]
     F --> M["CirModule"]
-    M --> P["PassRegistry<br/>normalize - lower - analyze - validate"]
+    M --> P["PassRegistry<br/>normalize - lower - analyze"]
     P --> M2["CirModule, final form"]
     M2 --> PR["printers backends/*_lang<br/>+ spirv encoder"]
     PR --> S["CUDA C++ / OpenCL C / GLSL /<br/>WGSL / MSL / HLSL / SPIR-V words"]
@@ -115,7 +115,6 @@ Divergence starts at reserved-word rename.
 | Reserved rename | one table row per text target | `registerRenameReservedIdentifiers` with the target's reserved-word set as data |
 | Target lowering | one table row per pass | target's storage-model transforms, table below |
 | Analysis | one table row per pass | target's feature scan, struct layouts, call graph, or binding records |
-| Validation | `registerValidationPostPasses` | `validateAddressSpaceCasts`, `validateConstantWrites`, check-only, every column runs them last |
 
 ### Pass records
 
@@ -169,7 +168,7 @@ CUDA registers no pipeline pass of its own, storage model lives around table.
 Pass registry has no invalidation: a pass runs once, in registration order.
 No transform may run after analysis.
 
-Each target registers analysis passes `pkAnalysis` after last transform and before check-only validation stage.
+Each target registers analysis passes `pkAnalysis` after the last transform.
 Printer reads stored records from `CirModule` and never rescans:
 `features`, `layouts`, `callGraph`, `structRefs`, `paramClasses`, `refBlocks`.
 
@@ -308,7 +307,7 @@ ingestion alone is not a test.
 | --- | --- |
 | Printer | Add printer under `src/codegen/backends/`, import `print_common`, state target rows in `targets_rows.nim` |
 | Dispatch | Add `Backend` value in `backends_api.nim` and `codegen<Target>` macro in `gpu_compiler.nim` |
-| Pipeline | Add target ordered column to table in `gpu_compiler.nim`: rename, lowering, analysis, validation rows in execution position |
+| Pipeline | Add target ordered column to table in `gpu_compiler.nim`: rename, lowering, analysis rows in execution position |
 | Runtime | Add platform session `src/runtime/backends/`, engine facade `src/runtime/engines/`, raw bindings `src/abis/`, `BackendKind` value in `ast_datatypes.nim` |
 | Tests | Add `tests/codegen/<backend>/` suite, target that cannot auto-run gets `manual_` files |
 
