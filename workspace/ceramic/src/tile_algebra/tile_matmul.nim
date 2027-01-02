@@ -50,19 +50,56 @@ proc getMmaAtom*(TAcc, TA, TB: typedesc): static MmaAtom {.inline.} =
       UNIVERSAL_1x1x1_F32BF16BF16F32
     else: {.error: "no MMA atom for the requested element types".}
 
-type TiledMma*[TAcc, TA, TB; MT, NT, KT: static int] = object
-  ## A tile-shaped MMA schedule: (MT, NT, KT) = repetitions of the atom's cell.
+type TiledMma*[TAcc, TA, TB; MT, NT, KT: static int; Mw, Nw, Kw: static int = 1] = object
+  ## A tile-shaped MMA schedule: per-warp tile (MT, NT, KT) repeats the atom cell
+  ## over a (Mw, Nw) warp grid per CTA.
+  ##
+  ## - each warp owns one (MT, NT) output tile
+  ## - the CTA block tile is (Mb, Nb) = (MT * Mw, NT * Nw) over K block Kb = KT * Kw
+  ## - warp ids decompose in M-fastest order: wr = warpId mod Mw, wc = warpId div Mw
+  ## - Kw must be 1, K-warp splitting is unsupported
   atom*: MmaAtom
 
 proc tiledMma*[TAcc, TA, TB](
       _: typedesc[TAcc], _: typedesc[TA], _: typedesc[TB],
-      MT, NT, KT: static int
-    ): TiledMma[TAcc, TA, TB, MT, NT, KT] {.inline.} =
+      MT, NT, KT: static int,
+      Mw: static int = 1, Nw: static int = 1, Kw: static int = 1
+    ): TiledMma[TAcc, TA, TB, MT, NT, KT, Mw, Nw, Kw] {.inline.} =
   const atom = getMmaAtom(TAcc, TA, TB)
-  when MT mod atom.getM() == 0 and NT mod atom.getN() == 0 and KT mod atom.getK() == 0:
-    result = TiledMma[TAcc, TA, TB, MT, NT, KT](atom: atom)
-  else:
-    {.error: "the tile dimensions are not multiples of the resolved atom's cell dimensions".}
+  static:
+    if Mw <= 0 or Nw <= 0:
+      raiseAssert "tiledMma: warp grid dimensions must be positive"
+    if Kw != 1:
+      raiseAssert "tiledMma: K-warp splitting is unsupported, Kw must be 1"
+    if MT mod atom.getM() != 0 or NT mod atom.getN() != 0 or KT mod atom.getK() != 0:
+      raiseAssert "tiledMma: the tile dimensions are not multiples of the resolved atom's cell dimensions"
+  result = TiledMma[TAcc, TA, TB, MT, NT, KT, Mw, Nw, Kw](atom: atom)
+
+# ═══════════════════════════════════════════════════════════════════════
+#  Warp grid and CTA block geometry
+# ═══════════════════════════════════════════════════════════════════════
+
+template Mb*(mma: static TiledMma): int =
+  ## CTA block tile M dimension, MT * Mw.
+  mma.MT * mma.Mw
+
+template Nb*(mma: static TiledMma): int =
+  ## CTA block tile N dimension, NT * Nw.
+  mma.NT * mma.Nw
+
+template Kb*(mma: static TiledMma): int =
+  ## CTA block tile K dimension, KT * Kw.
+  mma.KT * mma.Kw
+
+template getWarpCoord*(mma: static TiledMma, thrID: int): (int, int) =
+  ## M-fastest warp coordinate (wr, wc) of CTA thread `thrID`.
+  let warpId = thrID div getLaneWidth()
+  (warpId mod mma.Mw, warpId div mma.Mw)
+
+template getWarpTileCoord*(mma: static TiledMma, m, n, thrID: int): (int, int) =
+  ## Per-warp tile coordinate (m * Mw + wr, n * Nw + wc) for CTA block tile (m, n).
+  let (wr, wc) = mma.getWarpCoord(thrID)
+  (m * mma.Mw + wr, n * mma.Nw + wc)
 
 # ═══════════════════════════════════════════════════════════════
 #  Per-operand register tiles and thread->value maps
