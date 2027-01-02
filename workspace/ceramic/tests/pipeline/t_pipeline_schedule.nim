@@ -51,6 +51,21 @@ proc runS4(lo, hi: int): seq[string] =
       events.add("e")
   events
 
+proc runNearHigh(): seq[string] =
+  let lo = high(int) - 1
+  let hi = high(int)
+  var events: seq[string]
+  pipelined(slot, k in lo ..< hi, stages = 4):
+    prologue:
+      events.add("p")
+    fetch:
+      events.add("f:" & $slot & ":" & $k)
+    loop:
+      events.add("l:" & $slot & ":" & $k)
+    epilogue:
+      events.add("e")
+  events
+
 proc runGeneric[T](x: T, lo, hi: int): seq[string] =
   var events: seq[string]
   const S = 3
@@ -143,6 +158,10 @@ proc testGenericAndCollision() =
   doAssert runCollision(0, 2) == @[
     "p:11:13", "f0:0:17", "f1:1:17", "l0:0:19:23", "l1:1:19:23", "e:11"]
 
+proc testNearHighBounds() =
+  let lo = high(int) - 1
+  doAssert runNearHigh() == @["p", "f:0:" & $lo, "l:0:" & $lo, "e"]
+
 proc testPrologueScopeAndSingleEval() =
   doAssert runPrologueScope(0, 3) == 63
   loCalls = 0
@@ -155,6 +174,7 @@ proc runTests() =
   testScheduleOrder()
   testShortAndEmptyRanges()
   testGenericAndCollision()
+  testNearHighBounds()
   testPrologueScopeAndSingleEval()
 
 when isMainModule:

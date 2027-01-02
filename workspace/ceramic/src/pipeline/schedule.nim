@@ -48,7 +48,7 @@ macro pipelined*(slot: untyped, range: untyped, stages: static int, body: untype
   let nId = genSym(nskLet, "n")
   let uId = genSym(nskLet, "u")
   let pId = genSym(nskForVar, "p")
-  let kkId = genSym(nskForVar, "kk")
+  let offId = genSym(nskForVar, "off")
   let sLit = newLit(stages)
   let sMinus1 = newLit(stages - 1)
   let barrierSym = bindSym"threadgroup_barrier"
@@ -88,17 +88,17 @@ macro pipelined*(slot: untyped, range: untyped, stages: static int, body: untype
       `fillCommit`
 
   let steady = quote do:
-    for `kkId` in (`loId` + `sMinus1`) ..< `hiId`:
+    for `offId` in `sMinus1` ..< `nId`:
       `steadyWait`
       `barrierSym`()
       block:
-        let `slotId` {.inject.} = (`kkId` - `loId`) mod `sLit`
-        let `kId` {.inject.} = `kkId`
+        let `slotId` {.inject.} = `offId` mod `sLit`
+        let `kId` {.inject.} = `loId` + `offId`
         `steadyFetch`
       `steadyCommit`
       block:
-        let `slotId` {.inject.} = (`kkId` - `loId` - `sMinus1`) mod `sLit`
-        let `kId` {.inject.} = `kkId` - `sMinus1`
+        let `slotId` {.inject.} = (`offId` - `sMinus1`) mod `sLit`
+        let `kId` {.inject.} = `loId` + `offId` - `sMinus1`
         `steadyLoop`
 
   var drains = newStmtList()
