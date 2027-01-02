@@ -10,6 +10,7 @@ import workspace/crucible
 import workspace/ceramic/src/int_tuples
 import workspace/ceramic/src/int_tuples/int_tuples_unsanctioned_helpers
 import workspace/ceramic/src/layout_algebra
+import workspace/ceramic/src/layout_algebra/layouts
 import workspace/ceramic/src/layout_algebra/layouts_unsanctioned_helpers
 import workspace/macroutils
 import workspace/ceramic/src/tensors
@@ -297,23 +298,11 @@ proc loadSharedImpl[T, LD, LS, Sh, St, TSh](
   else:
     loadImpl(dst, src, tvm, threadIdx, tileID, padWith)
 
-proc store*[T, LD, LS, Sh, St, TSh](
+proc storeImpl[T, LD, LS, Sh, St, TSh](
     dst: TensorView[T, LD], src: Tile[T, LS],
     tvm: static ThreadValueMap[Sh, St, TSh], threadIdx: int,
     tileID: (int, int)) =
-  ## Tile store, register tile -> global memory, through the operand's
-  ## thread->value map `tvm`.
-  ##
-  ## Say `dst` is a tensor and `tvm` maps (thread, value) slots of one
-  ## atom to coordinates of an atom-shaped subtile of `dst`, repeated
-  ## over the tile `tileID` addresses, the calling thread's slots
-  ## selected by `threadIdx`.
-  ##
-  ## The tile's element (m, n) has coordinate tileID*tileShape + (m, n).
-  ##
-  ## Args:
-  ##   - dst: the global tensor stored into
-  ##   - src: the register tile, sized by `tvm`'s register layout
+  ## Elementwise tile store through the operand's thread->value map `tvm`.
   let tiled = dst.logical_divide(tvm.layout)
   let thrCrd = idx2crd(tvm.getThreadPartitioning(), threadIdx)
   let thrSel = (((thrCrd, _), _), tileID)
@@ -330,6 +319,75 @@ proc store*[T, LD, LS, Sh, St, TSh](
     let crdBase = tiledCrd.crd2idx(thrSel)
     for i in 0 ..< dstReg.size():
       dst.guardedStore(crdBase + regCrd.crd2idx(i), src[i])
+
+proc storeVectorized[T, LD, LS, Sh, St, TSh](
+    dst: TensorView[T, LD], src: Tile[T, LS],
+    tvm: static ThreadValueMap[Sh, St, TSh], threadIdx: int,
+    tileID: (int, int)) =
+  ## Packed tile store for matching 16-bit MMA output fragments.
+  ##
+  ## Two elements from the innermost register pair form one 32-bit word.
+  ## Word offsets come from the register slice layout scaled by the pair width.
+  ## Partial tiles, non-unit last destination stride, and unaligned origins
+  ## use the elementwise path.
+  let tiled = dst.logical_divide(tvm.layout)
+  let thrCrd = idx2crd(tvm.getThreadPartitioning(), threadIdx)
+  let thrSel = (((thrCrd, _), _), tileID)
+  let dstReg = tiled.slice(thrSel)
+  let tiledCrd = dst.getIdentityLayout().logical_divide(tvm.layout)
+  let regCrd = tiledCrd.slice(thrSel)
+  let tileSel = (((_, _), _), tileID)
+  let tileCrd = tiledCrd.slice(tileSel)
+  let inBounds = tileInBounds(tiledCrd, tileCrd, tileSel, dst)
+  let colStride =
+    when typeof(dst.stride[1]) is int:
+      dst.stride[1]
+    elif typeof(dst.stride[1]) is Int[1]:
+      1
+    else:
+      0
+  var packed = false
+  if inBounds and colStride === 1:
+    let wordOrigin = dstReg.getOriginPtr()
+    if (cast[uint64](wordOrigin) and 3'u64) == 0'u64:
+      let
+        regLayout = dstReg.layout
+        words = cast[ptr UncheckedArray[uint32]](wordOrigin)
+      for p in 0 ..< regLayout.size() div 2:
+        words[regLayout.crd2idx(2 * p) div 2] =
+          cast[uint32](cast[uint16](src[2 * p])) or
+          (cast[uint32](cast[uint16](src[2 * p + 1])) shl 16)
+      packed = true
+  if not packed:
+    if inBounds:
+      for i in 0 ..< dstReg.size():
+        dstReg[i] = src[i]
+    else:
+      let crdBase = tiledCrd.crd2idx(thrSel)
+      for i in 0 ..< dstReg.size():
+        dst.guardedStore(crdBase + regCrd.crd2idx(i), src[i])
+
+template store*[T, LD, LS, Sh, St, TSh](
+    dst: TensorView[T, LD], src: Tile[T, LS],
+    tvm: static ThreadValueMap[Sh, St, TSh], threadIdx: int,
+    tileID: (int, int)) =
+  ## Tile store from a register tile to global memory through `tvm`.
+  ##
+  ## `tvm` maps one atom's (thread, value) slots to an atom-shaped subtile
+  ## of `dst`, repeated over tile `tileID`. `threadIdx` selects the calling
+  ## thread's slots. Element (m, n) of the tile has coordinate
+  ## tileID*tileShape + (m, n).
+  ##
+  ## Args:
+  ##   - dst: the global tensor stored into
+  ##   - src: the register tile, sized by `tvm`'s register layout
+  when crucibleCompileTarget == ctCuda and
+      (T is float16 or T is bfloat16) and
+      typeof(tvm.layout.shape[0][1]) is (Int[2], Int[2]) and
+      typeof(tvm.layout.stride[0][1][0]) is CoordStride[(0, 1)]:
+    storeVectorized(dst, src, tvm, threadIdx, tileID)
+  else:
+    storeImpl(dst, src, tvm, threadIdx, tileID)
 
 # ═══════════════════════════════════════════════════════════
 #  Tile load / store for general case
