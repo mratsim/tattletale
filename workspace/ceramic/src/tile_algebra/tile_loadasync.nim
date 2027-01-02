@@ -25,7 +25,26 @@ func layoutShapeStrideTypes(layoutTy: NimNode): tuple[shapeTy, strideTy: NimNode
     lt = lt[1]
   layoutTypeArgs(lt)
 
-func checkF2Layout(layoutTy: NimNode, elemBytes: int, role: string) {.compileTime.} =
+func resolveLayoutContiguousAxis[Sh, St](_: typedesc[Layout[Sh, St]], allowFirstContiguous: static bool = false): int =
+  ## Axis (0 first, 1 last) whose stride is statically unit.
+  ## The last axis takes precedence. The first axis is only accepted when `allowFirstContiguous`.
+  let l = Layout[Sh, St]()
+  if l.stride[1] === 1:
+    return 1
+  if allowFirstContiguous and l.stride[0] === 1:
+    return 0
+  when typeof(l.stride[0]) is F2:
+    if allowFirstContiguous:
+      raiseAssert "layout: last or first stride must be F2[1] for contiguous chunks"
+    else:
+      raiseAssert "layout: last stride must be F2[1] for contiguous chunks"
+  else:
+    if allowFirstContiguous:
+      raiseAssert "layout: last or first stride must be statically 1"
+    else:
+      raiseAssert "layout: last stride must be statically 1"
+
+func checkF2Layout(layoutTy: NimNode, elemBytes: int, role: string, allowFirstContiguous: bool) {.compileTime.} =
   let chunkElems = 16 div elemBytes
   if chunkElems == 1:
     raiseAssert role & ": F2 chunk layout requires element size below 16 bytes"
@@ -44,20 +63,33 @@ func checkF2Layout(layoutTy: NimNode, elemBytes: int, role: string) {.compileTim
   if rows <= 0 or cols <= 0 or
       (rows and (rows - 1)) != 0 or (cols and (cols - 1)) != 0:
     raiseAssert role & ": F2 layout shape dimensions must be positive powers of two"
-  if cols mod chunkElems != 0:
-    raiseAssert role & ": last dimension must be a multiple of " & $chunkElems & " elements"
   let sr = st[0].getF2StaticInt()
   let sc = st[1].getF2StaticInt()
-  if sc != 1:
+  var contiguousAxis: int
+  if sc == 1:
+    contiguousAxis = 1
+  elif allowFirstContiguous and sr == 1:
+    contiguousAxis = 0
+  elif allowFirstContiguous:
+    raiseAssert role & ": last or first stride must be F2[1] for contiguous chunks"
+  else:
     raiseAssert role & ": last stride must be F2[1] for contiguous chunks"
-  if rows > 1:
-    if (sr and (chunkElems - 1)) != 0:
-      raiseAssert role & ": dimension 0 stride must be a multiple of " & $chunkElems & " elements"
-    if sr < cols or sr >= 2 * cols:
-      raiseAssert role & ": dimension 0 stride must have its top bit at " & $cols & " with no higher bit"
+  let contiguousExtent = if contiguousAxis == 0: rows else: cols
+  let stridedExtent = if contiguousAxis == 0: cols else: rows
+  let stridedStride = if contiguousAxis == 0: sc else: sr
+  if contiguousExtent mod chunkElems != 0:
+    raiseAssert role & ": " & (if contiguousAxis == 0: "first" else: "last") &
+      " dimension must be a multiple of " & $chunkElems & " elements"
+  let stridedAxis = 1 - contiguousAxis
+  if stridedExtent > 1:
+    if (stridedStride and (chunkElems - 1)) != 0:
+      raiseAssert role & ": dimension " & $stridedAxis & " stride must be a multiple of " & $chunkElems & " elements"
+    if stridedStride < contiguousExtent or stridedStride >= 2 * contiguousExtent:
+      raiseAssert role & ": dimension " & $stridedAxis & " stride must have its top bit at " & $contiguousExtent & " with no higher bit"
 
 macro checkLayout(layoutTy: typedesc, elemBytes: static int,
                   allowF2: static bool, requireInjective: static bool,
+                  allowFirstContiguous: static bool,
                   role: static string): untyped =
   let ty = layoutTy.getTypeInst()
   let (sh, st) = layoutShapeStrideTypes(ty)
@@ -67,26 +99,36 @@ macro checkLayout(layoutTy: typedesc, elemBytes: static int,
   if isF2Layout:
     if not allowF2:
       raiseAssert role & ": F2 strides are only allowed on the destination"
-    checkF2Layout(ty, elemBytes, role)
+    checkF2Layout(ty, elemBytes, role, allowFirstContiguous)
   elif sh.isTupleTy() and sh.len == 2 and st.isTupleTy() and st.len == 2 and
        isScalarTy(st[0]) and isScalarTy(st[1]):
     if not isScalarTy(sh[0]) or not isScalarTy(sh[1]):
       raiseAssert role & ": shape dimensions must be scalar integers"
-    if st[1].getStaticInt() != 1:
-      raiseAssert role & ": last stride must be statically 1"
+    if st[1].getStaticInt() != 1 and
+        (not allowFirstContiguous or st[0].getStaticInt() != 1):
+      if allowFirstContiguous:
+        raiseAssert role & ": last or first stride must be statically 1"
+      else:
+        raiseAssert role & ": last stride must be statically 1"
     let chunkElems = 16 div elemBytes
     let rows = sh[0].getStaticInt()
     let cols = sh[1].getStaticInt()
     let rowStride = st[0].getStaticInt()
-    if rows != DynamicSentinel and rows <= 0:
-      raiseAssert role & ": dimension 0 size must be positive"
-    if cols != DynamicSentinel and (cols <= 0 or cols mod chunkElems != 0):
-      raiseAssert role & ": last dimension must be a multiple of " & $chunkElems & " elements"
-    if rowStride != DynamicSentinel and (rowStride * elemBytes) mod 16 != 0:
-      raiseAssert role & ": dimension 0 stride must be 16-byte aligned"
-    if requireInjective and rows != DynamicSentinel and cols != DynamicSentinel and
-        rowStride != DynamicSentinel and rows > 1 and rowStride < cols:
-      raiseAssert role & ": destination dimension 0 modes must not overlap"
+    let contiguousAxis = if st[1].getStaticInt() == 1: 1 else: 0
+    let contiguousExtent = if contiguousAxis == 0: rows else: cols
+    let stridedExtent = if contiguousAxis == 0: cols else: rows
+    let stridedStride = if contiguousAxis == 0: st[1].getStaticInt() else: rowStride
+    let stridedAxis = 1 - contiguousAxis
+    if stridedExtent != DynamicSentinel and stridedExtent <= 0:
+      raiseAssert role & ": dimension " & $stridedAxis & " size must be positive"
+    if contiguousExtent != DynamicSentinel and (contiguousExtent <= 0 or contiguousExtent mod chunkElems != 0):
+      raiseAssert role & ": " & (if contiguousAxis == 0: "first" else: "last") &
+        " dimension must be a multiple of " & $chunkElems & " elements"
+    if stridedStride != DynamicSentinel and (stridedStride * elemBytes) mod 16 != 0:
+      raiseAssert role & ": dimension " & $stridedAxis & " stride must be 16-byte aligned"
+    if requireInjective and stridedExtent != DynamicSentinel and contiguousExtent != DynamicSentinel and
+        stridedStride != DynamicSentinel and stridedExtent > 1 and stridedStride < contiguousExtent:
+      raiseAssert role & ": destination dimension " & $stridedAxis & " modes must not overlap"
   else:
     raiseAssert role & ": strides must be scalar integers or all-F2"
   result = newStmtList()
@@ -137,8 +179,8 @@ func loadAsync*[D: SharedTensorView; S: TensorView](dst: D, src: S, tileCoord: (
       doAssert atomVecBytes div elemBytes == chunkElems,
         "loadAsync: chunk width must equal the copy atom vector width"
 
-    checkLayout(typeof(dst.layout), elemBytes, allowF2 = true, requireInjective = true, "loadAsync destination")
-    checkLayout(typeof(src.layout), elemBytes, allowF2 = false, requireInjective = false, "loadAsync source")
+    checkLayout(typeof(dst.layout), elemBytes, allowF2 = true, requireInjective = true, allowFirstContiguous = false, "loadAsync destination")
+    checkLayout(typeof(src.layout), elemBytes, allowF2 = false, requireInjective = false, allowFirstContiguous = false, "loadAsync source")
 
     let dstRows = dst.layout.shape[0]
     let dstCols = dst.layout.shape[1]
