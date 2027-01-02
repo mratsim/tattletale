@@ -18,6 +18,7 @@ import workspace/ceramic/src/hardware/h_copy_registry
 import workspace/ceramic/src/hardware/h_copy_dispatch
 import ./tile_loadasync {.all.}
 import ./tile_matmul
+import ./tile_ops_unary
 import ./tiles
 
 # ############################################################
@@ -320,13 +321,13 @@ proc storeImpl[T, LD, LS, Sh, St, TSh](
     for i in 0 ..< dstReg.size():
       dst.guardedStore(crdBase + regCrd.crd2idx(i), src[i])
 
-proc storeVectorized[T, LD, LS, Sh, St, TSh](
-    dst: TensorView[T, LD], src: Tile[T, LS],
+proc storeVectorized[TD: float16 or bfloat16, LD, LS, Sh, St, TSh](
+    dst: TensorView[TD, LD], src: Tile[float32, LS],
     tvm: static ThreadValueMap[Sh, St, TSh], threadIdx: int,
     tileID: (int, int)) =
   ## Packed tile store for matching 16-bit MMA output fragments.
   ##
-  ## Two elements from the innermost register pair form one 32-bit word.
+  ## Two fp32 elements from the innermost register pair are converted and packed into one 32-bit word.
   ## Word offsets come from the register slice layout scaled by the pair width.
   ## Partial tiles, non-unit last destination stride, and unaligned origins
   ## use the elementwise path.
@@ -355,21 +356,18 @@ proc storeVectorized[T, LD, LS, Sh, St, TSh](
         regLayout = dstReg.layout
         words = cast[ptr UncheckedArray[uint32]](wordOrigin)
       for p in 0 ..< regLayout.size() div 2:
-        words[regLayout.crd2idx(2 * p) div 2] =
-          cast[uint32](cast[uint16](src[2 * p])) or
-          (cast[uint32](cast[uint16](src[2 * p + 1])) shl 16)
+        let word =
+          when TD is float16:
+            toFp16x2(src[2 * p], src[2 * p + 1])
+          else:
+            toBf16x2(src[2 * p], src[2 * p + 1])
+        words[regLayout.crd2idx(2 * p) div 2] = word
       packed = true
   if not packed:
-    if inBounds:
-      for i in 0 ..< dstReg.size():
-        dstReg[i] = src[i]
-    else:
-      let crdBase = tiledCrd.crd2idx(thrSel)
-      for i in 0 ..< dstReg.size():
-        dst.guardedStore(crdBase + regCrd.crd2idx(i), src[i])
+    storeImpl(dst, src.downcast(TD), tvm, threadIdx, tileID)
 
-template store*[T, LD, LS, Sh, St, TSh](
-    dst: TensorView[T, LD], src: Tile[T, LS],
+template store*[TD, TS, LD, LS, Sh, St, TSh](
+    dst: TensorView[TD, LD], src: Tile[TS, LS],
     tvm: static ThreadValueMap[Sh, St, TSh], threadIdx: int,
     tileID: (int, int)) =
   ## Tile store from a register tile to global memory through `tvm`.
@@ -383,12 +381,15 @@ template store*[T, LD, LS, Sh, St, TSh](
   ##   - dst: the global tensor stored into
   ##   - src: the register tile, sized by `tvm`'s register layout
   when crucibleCompileTarget == ctCuda and
-      (T is float16 or T is bfloat16) and
+      (TD is float16 or TD is bfloat16) and
+      TS is float32 and
       typeof(tvm.layout.shape[0][1]) is (Int[2], Int[2]) and
       typeof(tvm.layout.stride[0][1][0]) is CoordStride[(0, 1)]:
     storeVectorized(dst, src, tvm, threadIdx, tileID)
-  else:
+  elif TD is TS:
     storeImpl(dst, src, tvm, threadIdx, tileID)
+  else:
+    storeImpl(dst, src.downcast(TD), tvm, threadIdx, tileID)
 
 # ═══════════════════════════════════════════════════════════
 #  Tile load / store for general case

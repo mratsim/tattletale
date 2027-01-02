@@ -150,8 +150,7 @@ proc gemm_pipelined(mma: static TiledMma, D: distinct TensorView,
             let rC = tile(C.T, cLayout).load(C, tvmC, lane, (wM, wN))
             for i in 0 ..< cLayout.size():
               rD[i] += beta * to(rC[i], float32)
-          let rOut = rD.downcast(D.T)
-          D.store(rOut, tvmC, lane, (wM, wN))
+          D.store(rD, tvmC, lane, (wM, wN))
 
 # ═══════════════════════════════════════════════════════════════════════
 #  Public API
