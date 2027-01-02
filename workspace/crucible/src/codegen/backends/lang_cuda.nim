@@ -245,11 +245,11 @@ proc emitComputeParams(ctx: var PrintCtx, fn: CirProc): seq[string] =
 proc printPrelude(ctx: var PrintCtx, m: CirModule): string =
   ## NVRTC's default include path provides the fp16 and bf16 headers.
   result = "#include <cuda_fp16.h>\n#include <cuda_bf16.h>\n"
-  result &= "\n__device__ __forceinline__ unsigned int crucible_toFp16x2(float lo, float hi) {\n"
+  result &= "\n__device__ __forceinline__ unsigned int float32x2ToFp16x2(float lo, float hi) {\n"
   result &= "  __half2 v = __floats2half2_rn(lo, hi);\n"
   result &= "  return *reinterpret_cast<unsigned int*>(&v);\n"
   result &= "}\n\n"
-  result &= "__device__ __forceinline__ unsigned int crucible_toBf16x2(float lo, float hi) {\n"
+  result &= "__device__ __forceinline__ unsigned int float32x2ToBf16x2(float lo, float hi) {\n"
   result &= "  __nv_bfloat162 v = __floats2bfloat162_rn(lo, hi);\n"
   result &= "  return *reinterpret_cast<unsigned int*>(&v);\n"
   result &= "}\n"
