@@ -1,10 +1,9 @@
 ## Staged shared-memory GEMM on CUDA
 ##
-## Test that public gemm and matmul match the fp32 host reference for bf16 and f16 operands.
-## Output cases cover fp32, bf16 and f16 destinations and exercise the packed 16-bit store fast path
-## on full interior warp tiles, with guarded fallback stores on ragged, unaligned and non-contiguous tiles.
-## The cases cover single-warp and multi-warp CTAs, multi-atom per-warp tiles, ring depths 2 to 4, grid stride,
-## ragged M/N/K edges, and alpha/beta epilogues.
+## Test that public gemm and matmul match the fp32 host reference for bf16 and f16 operands
+## across F2-swizzled power-of-two stages and LayoutRight fallback shapes, for fp32, bf16 and f16 destinations.
+## Output cases exercise the packed 16-bit store fast path on full interior tiles and guarded fallback
+## stores on ragged, unaligned, non-contiguous, multi-warp, multi-atom, ring depth, grid stride, alpha/beta cases.
 ##
 ## Run:
 ##   nim c -r --hints:off --warnings:off \
@@ -76,6 +75,46 @@ const gemmPipelinedKernels = cuda:
       d: ptr UncheckedArray[float32], a, b: ptr UncheckedArray[bfloat16], c: ptr UncheckedArray[float32],
       M, N, K: int32, alpha, beta: float32) {.global.} =
     const mma = tiledMma(float32, bfloat16, bfloat16, 16, 8, 16, 2, 1, 1, buffering = 4)
+    let dV = make_view(addr d[0], make_layout((int(M), int(N)), (int(N), 1)))
+    let cV = make_view(addr c[0], make_layout((int(M), int(N)), (int(N), 1)))
+    let aV = make_view(addr a[0], make_layout((int(M), int(K)), (int(K), 1)))
+    let bV = make_view(addr b[0], make_layout((int(N), int(K)), (int(K), 1)))
+    gemm(mma, dV, alpha, aV, bV, beta, cV)
+
+  proc gemmPipelined2x1Bf16K32S3(
+      d: ptr UncheckedArray[float32], a, b: ptr UncheckedArray[bfloat16], c: ptr UncheckedArray[float32],
+      M, N, K: int32, alpha, beta: float32) {.global.} =
+    const mma = tiledMma(float32, bfloat16, bfloat16, 16, 8, 32, 2, 1, 1, buffering = 3)
+    let dV = make_view(addr d[0], make_layout((int(M), int(N)), (int(N), 1)))
+    let cV = make_view(addr c[0], make_layout((int(M), int(N)), (int(N), 1)))
+    let aV = make_view(addr a[0], make_layout((int(M), int(K)), (int(K), 1)))
+    let bV = make_view(addr b[0], make_layout((int(N), int(K)), (int(K), 1)))
+    gemm(mma, dV, alpha, aV, bV, beta, cV)
+
+  proc gemmPipelined3x1Bf16StageFallbackA(
+      d: ptr UncheckedArray[float32], a, b: ptr UncheckedArray[bfloat16], c: ptr UncheckedArray[float32],
+      M, N, K: int32, alpha, beta: float32) {.global.} =
+    const mma = tiledMma(float32, bfloat16, bfloat16, 16, 8, 16, 3, 1, 1)
+    let dV = make_view(addr d[0], make_layout((int(M), int(N)), (int(N), 1)))
+    let cV = make_view(addr c[0], make_layout((int(M), int(N)), (int(N), 1)))
+    let aV = make_view(addr a[0], make_layout((int(M), int(K)), (int(K), 1)))
+    let bV = make_view(addr b[0], make_layout((int(N), int(K)), (int(K), 1)))
+    gemm(mma, dV, alpha, aV, bV, beta, cV)
+
+  proc gemmPipelined1x3F16StageFallbackB(
+      d: ptr UncheckedArray[float32], a, b: ptr UncheckedArray[float16], c: ptr UncheckedArray[float32],
+      M, N, K: int32, alpha, beta: float32) {.global.} =
+    const mma = tiledMma(float32, float16, float16, 16, 8, 16, 1, 3, 1)
+    let dV = make_view(addr d[0], make_layout((int(M), int(N)), (int(N), 1)))
+    let cV = make_view(addr c[0], make_layout((int(M), int(N)), (int(N), 1)))
+    let aV = make_view(addr a[0], make_layout((int(M), int(K)), (int(K), 1)))
+    let bV = make_view(addr b[0], make_layout((int(N), int(K)), (int(K), 1)))
+    gemm(mma, dV, alpha, aV, bV, beta, cV)
+
+  proc gemmPipelined1x1F16StageFallbackK(
+      d: ptr UncheckedArray[float32], a, b: ptr UncheckedArray[float16], c: ptr UncheckedArray[float32],
+      M, N, K: int32, alpha, beta: float32) {.global.} =
+    const mma = tiledMma(float32, float16, float16, 16, 8, 48, 1, 1, 1)
     let dV = make_view(addr d[0], make_layout((int(M), int(N)), (int(N), 1)))
     let cV = make_view(addr c[0], make_layout((int(M), int(N)), (int(N), 1)))
     let aV = make_view(addr a[0], make_layout((int(M), int(K)), (int(K), 1)))
@@ -234,6 +273,19 @@ proc runTests() =
   # 2-warp CTA quadruple-buffered grid-stride coverage
   checkGemmPipelined(engine, bfloat16, "gemmPipelined2x1Bf16S4", 2, 1, 64, 24, 32,
     1.0'f32, 0.0'f32, false, (1, 2))
+
+  # F2-swizzled Kb=32 stage stride, triple buffering, ragged K across two k-tiles
+  checkGemmPipelined(engine, bfloat16, "gemmPipelined2x1Bf16K32S3", 2, 1, 64, 24, 56,
+    1.0'f32, 0.0'f32, false, (1, 1))
+  # non-power-of-two block M uses LayoutRight A stages and F2 B stages
+  checkGemmPipelined(engine, bfloat16, "gemmPipelined3x1Bf16StageFallbackA", 3, 1, 100, 20, 24,
+    0.5'f32, 1.5'f32, false, (1, 1))
+  # non-power-of-two block N uses F2 A stages and LayoutRight B stages
+  checkGemmPipelined(engine, float16, "gemmPipelined1x3F16StageFallbackB", 1, 3, 50, 50, 24,
+    0.5'f32, 1.5'f32, false, (2, 2))
+  # non-power-of-two Kb uses LayoutRight stages for both operands
+  checkGemmPipelined(engine, float16, "gemmPipelined1x1F16StageFallbackK", 1, 1, 50, 20, 72,
+    2.0'f32, 0.5'f32, false, (1, 1))
 
   # 16-bit output, full interior warp tiles take the packed store fast path
   checkGemmPipelinedOut(engine, bfloat16, bfloat16, "gemmPipelined2x1Bf16Out", 2, 1,
