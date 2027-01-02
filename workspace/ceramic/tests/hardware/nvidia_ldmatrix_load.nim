@@ -215,6 +215,9 @@ proc runTests() =
         src1024[k * 64 + n] = toBf16(float32(-1.0))
   let s1024 = engine.allocDevice(bfloat16, 1024)
   engine.copyToDeviceFromHost(s1024, src1024)
+  for i in 0 ..< gotB.len:
+    gotB[i] = -1'f32
+  engine.copyToDeviceFromHost(oDev, gotB)
   engine.launchKernel<<(grid: (1, 1), blk: (32, 1))>>("swizzledRowMajorBLoad", oDev, (s1024, 32'i32))
   engine.copyToHostFromDevice(gotB, oDev)
   checkRowMajorB(gotB)
