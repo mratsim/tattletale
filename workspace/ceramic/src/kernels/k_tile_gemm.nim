@@ -74,7 +74,8 @@ proc gemm_pipelined(mma: static TiledMma, D: distinct TensorView,
   ##
   ## Args:
   ##   - mma: the tile schedule, each warp covers one (MT, NT) D tile in the CTA block tile (Mb, Nb), buffering is the ring depth in 2..4
-  ##   - D, C: fp32 destination and addend views
+  ##   - D: destination view with fp32, f16 or bf16 elements
+  ##   - C: addend view with fp32, f16 or bf16 elements
   ##   - A, B: matching 16-bit bf16 or f16 operands
   ##
   ## beta = 0 skips the C read, D may hold uninitialized memory.
@@ -85,8 +86,10 @@ proc gemm_pipelined(mma: static TiledMma, D: distinct TensorView,
       raiseAssert "gemm_pipelined: fp32 accumulation is required"
     if not (mma.TA is float16 or mma.TA is bfloat16) or not (mma.TA is mma.TB):
       raiseAssert "gemm_pipelined: matching 16-bit bf16 or f16 A and B operands are required"
-    if not (D.T is float32) or not (C.T is float32):
-      raiseAssert "gemm_pipelined: fp32 D and C views are required"
+    if not (D.T is float32 or D.T is float16 or D.T is bfloat16):
+      raiseAssert "gemm_pipelined: D must be fp32, f16 or bf16"
+    if not (C.T is float32 or C.T is float16 or C.T is bfloat16):
+      raiseAssert "gemm_pipelined: C must be fp32, f16 or bf16"
     if not (A.T is mma.TA) or not (B.T is mma.TB):
       raiseAssert "gemm_pipelined: A and B element types must match the mma operands"
 
@@ -124,8 +127,8 @@ proc gemm_pipelined(mma: static TiledMma, D: distinct TensorView,
       let (wM, wN) = (m * mma.Mw + wr, n * mma.Nw + wc)
       pipelined(slot, k in 0 ..< kTiles, stages = mma.buffering):
         prologue:
-          var rD: tile(D.T, cLayout)
-          rD.fillWith(zero(D.T))
+          var rD: tile(float32, cLayout)
+          rD.fillWith(zero(float32))
         fetch:
           let aStage = make_view_smem(addr aBuf[0], aStageLayout, slot * Mb * Kb)
           let bStage = make_view_smem(addr bBuf[0], bStageLayout, slot * Nb * Kb)
@@ -146,8 +149,44 @@ proc gemm_pipelined(mma: static TiledMma, D: distinct TensorView,
           if beta != 0.0'f32:
             let rC = tile(C.T, cLayout).load(C, tvmC, lane, (wM, wN))
             for i in 0 ..< cLayout.size():
-              rD[i] += beta * rC[i]
-          D.store(rD, tvmC, lane, (wM, wN))
+              rD[i] += beta * to(rC[i], float32)
+          when D.T is float32:
+            D.store(rD, tvmC, lane, (wM, wN))
+          elif D.T is float16 or D.T is bfloat16:
+            when crucibleCompileTarget == ctCuda:
+              static:
+                if mma.atom.getM() != 16 or mma.atom.getN() != 8:
+                  raiseAssert "gemm_pipelined: packed 16-bit epilogue requires an m16n8 atom"
+              let
+                dRowStride = D.stride[0]
+                dColStride = D.stride[1]
+                warpInBounds = (wM * mma.MT + mma.MT <= D.shape[0]) and
+                               (wN * mma.NT + mma.NT <= D.shape[1])
+                rowBase = wM * mma.MT + lane div 4
+                colBase = wN * mma.NT + (lane mod 4) * 2
+                baseOff = D.offset + rowBase * dRowStride + colBase * dColStride
+                aligned = (cast[uint64](addr D.data[baseOff]) and 3'u64) == 0'u64
+              if warpInBounds and dColStride === 1 and aligned:
+                const
+                  mReps = mma.MT div 16
+                  pairs = mReps * (mma.NT div 4)
+                for p in 0 ..< pairs:
+                  let i = 2 * p
+                  let atomPair = p div 2
+                  let repM = when mReps == 1: 0 else: atomPair mod mReps
+                  let repN = when mReps == 1: atomPair else: atomPair div mReps
+                  let row = rowBase + repM * 16 + (p mod 2) * 8
+                  let col = colBase + repN * 8
+                  let off = D.offset + row * dRowStride + col
+                  let packed = pack16Pair(D.T, rD[i], rD[i + 1])
+                  let pOut = cast[ptr uint32](addr D.data[off])
+                  pOut[] = packed
+              else:
+                let rOut = rD.downcast(D.T)
+                D.store(rOut, tvmC, lane, (wM, wN))
+            else:
+              let rOut = rD.downcast(D.T)
+              D.store(rOut, tvmC, lane, (wM, wN))
 
 # ═══════════════════════════════════════════════════════════════════════
 #  Public API
@@ -162,8 +201,8 @@ proc gemm*(mma: static TiledMma, D: distinct TensorView, alpha: float32, A, B: d
        (A.T is float16 or A.T is bfloat16) and
        A.T is B.T and
        A.T is mma.TA and B.T is mma.TB and
-       D.T is float32 and
-       C.T is float32:
+       (D.T is float32 or D.T is float16 or D.T is bfloat16) and
+       (C.T is float32 or C.T is float16 or C.T is bfloat16):
     gemm_pipelined(mma, D, alpha, A, B, beta, C)
   else:
     gemm_direct(mma, D, alpha, A, B, beta, C)
