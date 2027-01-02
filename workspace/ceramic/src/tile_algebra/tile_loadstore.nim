@@ -470,3 +470,32 @@ proc maxCommonVector*[Sh, St](layout: Layout[Sh, St]): int =
     expect = if step: seqLen else: expect
     alive = step
   return seqLen
+
+
+# ═══════════════════════════════════════════════════════════════════════
+#  Packed 16-bit conversion
+# ═══════════════════════════════════════════════════════════════════════
+
+macro cvtPackRaw(instr: static string, a, b: typed): untyped =
+  let rId = newIdentNode("cvtPack")
+  let aId = newIdentNode("cvtA")
+  let bId = newIdentNode("cvtB")
+  var body = newStmtList()
+  body.add newTree(nnkLetSection,
+    newTree(nnkIdentDefs, aId, newEmptyNode(), a),
+    newTree(nnkIdentDefs, bId, newEmptyNode(), b))
+  body.add newTree(nnkVarSection,
+    newTree(nnkIdentDefs, rId, newIdentNode("uint32"), newEmptyNode()))
+  let asmStr = "\"" & instr & " %0, %1, %2;\" : \"=r\"(`cvtPack`) : \"f\"(`cvtA`), \"f\"(`cvtB`)"
+  body.add newTree(nnkAsmStmt, newEmptyNode(), newLit(asmStr))
+  body.add rId
+  result = newTree(nnkBlockExpr, newEmptyNode(), body)
+
+template pack16Pair*(DType: typedesc, lo, hi: float32): uint32 =
+  ## Returns the `lo` and `hi` float32 values packed into one 16-bit pair register, `lo` in the low half.
+  when DType is bfloat16:
+    cvtPackRaw("cvt.rn.bf16x2.f32", hi, lo)
+  elif DType is float16:
+    cvtPackRaw("cvt.rn.f16x2.f32", hi, lo)
+  else:
+    {.error: "pack16Pair requires a bfloat16 or float16 destination type".}
